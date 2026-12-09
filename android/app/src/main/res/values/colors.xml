@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_screen">#FF101216</color>
+    <color name="bg_card">#D914161A</color>
+    <color name="text_primary">#FFE6E8EC</color>
+    <color name="text_muted">#66E6E8EC</color>
+    <color name="prio_high">#FFF5A623</color>
+    <color name="prio_urgent">#FFF25F5C</color>
+</resources>

@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+FROM rust:slim-bookworm AS builder
+WORKDIR /src
+
+# Build deps needed for bundled sqlite (cc)
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml ./
+COPY crates/core ./crates/core
+COPY crates/server ./crates/server
+COPY crates/cli ./crates/cli
+
+RUN cargo build --release --bin todoru-server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/release/todoru-server /usr/local/bin/todoru-server
+WORKDIR /data
+ENV TODORU_BIND=0.0.0.0:18787
+ENV TODORU_DB=/data/todoru.db
+EXPOSE 18787
+ENTRYPOINT ["/usr/local/bin/todoru-server"]
+CMD ["serve"]

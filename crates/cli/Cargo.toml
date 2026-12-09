@@ -1,0 +1,18 @@
+[package]
+name = "todoru-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "todoru"
+path = "src/main.rs"
+
+[dependencies]
+todoru-core = { path = "../core" }
+clap.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

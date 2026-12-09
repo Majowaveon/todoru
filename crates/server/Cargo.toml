@@ -1,0 +1,31 @@
+[package]
+name = "todoru-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "todoru-server"
+path = "src/main.rs"
+
+[dependencies]
+todoru-core = { path = "../core" }
+axum = "0.8"
+clap.workspace = true
+futures-util.workspace = true
+hex = "0.4"
+rand = "0.8"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

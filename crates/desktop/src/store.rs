@@ -1,0 +1,238 @@
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use todoru_core::{ClientConfig, TodoItem, UpdateTodoRequest};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum OutboxOp {
+    Create { item: TodoItem },
+    Update { id: String, req: UpdateTodoRequest },
+    Delete { id: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboxEntry {
+    pub seq: i64,
+    pub op: OutboxOp,
+}
+
+#[derive(Clone)]
+pub struct LocalStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl LocalStore {
+    pub fn open_default() -> Result<Self, rusqlite::Error> {
+        let dir = ClientConfig::default_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path: PathBuf = dir.join("desktop-cache.db");
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 3000;
+
+            CREATE TABLE IF NOT EXISTS todos (
+                id          TEXT PRIMARY KEY,
+                title       TEXT NOT NULL,
+                done        INTEGER NOT NULL DEFAULT 0,
+                priority    INTEGER NOT NULL DEFAULT 0,
+                sort_order  REAL NOT NULL DEFAULT 0,
+                created_at  INTEGER NOT NULL,
+                updated_at  INTEGER NOT NULL,
+                deleted     INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS outbox (
+                seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+                payload     TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS meta (
+                k           TEXT PRIMARY KEY,
+                v           TEXT NOT NULL
+            );
+            "#,
+        )?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn list_visible(&self) -> Vec<TodoItem> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = match conn.prepare(
+            r#"
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            FROM todos
+            WHERE deleted = 0
+            ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
+            "#,
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(TodoItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                done: r.get::<_, i64>(2)? != 0,
+                priority: r.get::<_, i64>(3)?.clamp(0, 2) as u8,
+                sort_order: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+                deleted: r.get::<_, i64>(7)? != 0,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn get_todo(&self, id: &str) -> Option<TodoItem> {
+        let conn = self.conn.lock().expect("store lock");
+        conn.query_row(
+            r#"
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            FROM todos WHERE id = ?1
+            "#,
+            params![id],
+            |r| {
+                Ok(TodoItem {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    done: r.get::<_, i64>(2)? != 0,
+                    priority: r.get::<_, i64>(3)?.clamp(0, 2) as u8,
+                    sort_order: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                    deleted: r.get::<_, i64>(7)? != 0,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn next_sort_order(&self) -> f64 {
+        let conn = self.conn.lock().expect("store lock");
+        let max_order: Option<f64> = conn
+            .query_row(
+                "SELECT MAX(sort_order) FROM todos WHERE deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        max_order.unwrap_or(0.0) + 1000.0
+    }
+
+    pub fn upsert_todo(&self, item: &TodoItem) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            r#"
+            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, deleted)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                done = excluded.done,
+                priority = excluded.priority,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at,
+                deleted = excluded.deleted
+            WHERE excluded.updated_at >= todos.updated_at
+            "#,
+            params![
+                item.id,
+                item.title,
+                if item.done { 1 } else { 0 },
+                item.priority as i64,
+                item.sort_order,
+                item.created_at,
+                item.updated_at,
+                if item.deleted { 1 } else { 0 },
+            ],
+        );
+    }
+
+    pub fn mark_deleted(&self, id: &str, updated_at: i64) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            "UPDATE todos SET deleted = 1, updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            params![updated_at, id],
+        );
+    }
+
+    pub fn clear_all_todos(&self) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute("DELETE FROM todos", []);
+        let _ = conn.execute("DELETE FROM outbox", []);
+        let _ = conn.execute("DELETE FROM meta WHERE k = 'last_sync_ms'", []);
+    }
+
+    pub fn push_outbox(&self, op: &OutboxOp) {
+        if let Ok(json) = serde_json::to_string(op) {
+            let conn = self.conn.lock().expect("store lock");
+            let _ = conn.execute("INSERT INTO outbox (payload) VALUES (?1)", params![json]);
+        }
+    }
+
+    pub fn peek_outbox(&self) -> Vec<OutboxEntry> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = match conn.prepare("SELECT seq, payload FROM outbox ORDER BY seq ASC") {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            let seq: i64 = r.get(0)?;
+            let payload: String = r.get(1)?;
+            Ok((seq, payload))
+        });
+        match rows {
+            Ok(iter) => iter
+                .filter_map(Result::ok)
+                .filter_map(|(seq, p)| {
+                    serde_json::from_str::<OutboxOp>(&p)
+                        .ok()
+                        .map(|op| OutboxEntry { seq, op })
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn pop_outbox(&self, seq: i64) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute("DELETE FROM outbox WHERE seq = ?1", params![seq]);
+    }
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock().expect("store lock");
+        conn.query_row("SELECT v FROM meta WHERE k = ?1", params![key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_meta(&self, key: &str, val: &str) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            "INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![key, val],
+        );
+    }
+
+    pub fn last_sync_ms(&self) -> Option<i64> {
+        self.get_meta("last_sync_ms").and_then(|s| s.parse().ok())
+    }
+
+    pub fn set_last_sync_ms(&self, ms: i64) {
+        self.set_meta("last_sync_ms", &ms.to_string());
+    }
+}

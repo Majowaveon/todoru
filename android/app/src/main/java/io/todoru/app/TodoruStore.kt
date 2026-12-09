@@ -1,0 +1,299 @@
+package io.todoru.app
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
+import java.util.UUID
+
+data class TodoItem(
+    val id: String,
+    val title: String,
+    val done: Boolean,
+    val priority: Int,
+    val sortOrder: Double,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deleted: Boolean = false
+)
+
+data class OutboxEntry(
+    val seq: Long,
+    val op: String,
+    val payload: JSONObject
+)
+
+data class ConnectionConfig(
+    val serverUrl: String,
+    val token: String,
+    val caPem: String
+) {
+    fun uri(): String = "todoru://${serverUrl.trimEnd('/')}#$token"
+}
+
+class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 1) {
+
+    private val prefs = context.applicationContext.getSharedPreferences("todoru_prefs", Context.MODE_PRIVATE)
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS todos (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                priority INTEGER NOT NULL DEFAULT 0,
+                sort_order REAL NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS outbox (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                op TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+    fun loadConfig(): ConnectionConfig? {
+        val url = prefs.getString("server_url", null)?.trim().orEmpty()
+        val token = prefs.getString("token", null)?.trim().orEmpty()
+        if (url.isEmpty() || token.isEmpty()) return null
+        val caPem = prefs.getString("ca_pem", "").orEmpty()
+        return ConnectionConfig(url, token, caPem)
+    }
+
+    fun saveConfig(cfg: ConnectionConfig) {
+        prefs.edit()
+            .putString("server_url", cfg.serverUrl.trim().trimEnd('/'))
+            .putString("token", cfg.token.trim())
+            .putString("ca_pem", cfg.caPem.trim())
+            .apply()
+    }
+
+    fun lastSyncMs(): Long? {
+        val v = prefs.getLong("last_sync_ms", -1L)
+        return if (v > 0L) v else null
+    }
+
+    fun setLastSyncMs(ms: Long) {
+        prefs.edit().putLong("last_sync_ms", ms).apply()
+    }
+
+    fun isOffline(): Boolean = prefs.getBoolean("offline", false)
+
+    fun setOffline(offline: Boolean) {
+        prefs.edit().putBoolean("offline", offline).apply()
+    }
+
+    fun clearTodos() {
+        writableDatabase.execSQL("DELETE FROM todos")
+        writableDatabase.execSQL("DELETE FROM outbox")
+        prefs.edit().remove("last_sync_ms").apply()
+    }
+
+    fun listActive(): List<TodoItem> = queryTodos("deleted = 0 AND done = 0")
+
+    fun listCompleted(): List<TodoItem> = queryTodos("deleted = 0 AND done = 1")
+
+    private fun queryTodos(where: String): List<TodoItem> {
+        val out = mutableListOf<TodoItem>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            FROM todos
+            WHERE $where
+            ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    TodoItem(
+                        id = c.getString(0),
+                        title = c.getString(1),
+                        done = c.getInt(2) != 0,
+                        priority = c.getInt(3).coerceIn(0, 2),
+                        sortOrder = c.getDouble(4),
+                        createdAt = c.getLong(5),
+                        updatedAt = c.getLong(6),
+                        deleted = c.getInt(7) != 0
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun getTodo(id: String): TodoItem? {
+        readableDatabase.rawQuery(
+            "SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted FROM todos WHERE id = ?",
+            arrayOf(id)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return TodoItem(
+                id = c.getString(0),
+                title = c.getString(1),
+                done = c.getInt(2) != 0,
+                priority = c.getInt(3).coerceIn(0, 2),
+                sortOrder = c.getDouble(4),
+                createdAt = c.getLong(5),
+                updatedAt = c.getLong(6),
+                deleted = c.getInt(7) != 0
+            )
+        }
+    }
+
+    fun upsertTodo(item: TodoItem) {
+        val existing = getTodo(item.id)
+        if (existing != null && item.updatedAt < existing.updatedAt) return
+        val cv = ContentValues().apply {
+            put("id", item.id)
+            put("title", item.title)
+            put("done", if (item.done) 1 else 0)
+            put("priority", item.priority.coerceIn(0, 2))
+            put("sort_order", item.sortOrder)
+            put("created_at", item.createdAt)
+            put("updated_at", item.updatedAt)
+            put("deleted", if (item.deleted) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("todos", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun createLocal(rawInput: String): TodoItem? {
+        val (prio, title) = parsePriorityPrefix(rawInput)
+        if (title.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val sort = nextSortOrder()
+        val item = TodoItem(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            done = false,
+            priority = prio,
+            sortOrder = sort,
+            createdAt = now,
+            updatedAt = now,
+            deleted = false
+        )
+        upsertTodo(item)
+        pushOutbox(
+            "create",
+            JSONObject().apply {
+                put("id", item.id)
+                put("title", item.title)
+                put("priority", item.priority)
+                put("sort_order", item.sortOrder)
+                put("updated_at", item.updatedAt)
+            }
+        )
+        return item
+    }
+
+    fun toggleDoneLocal(id: String): TodoItem? {
+        val cur = getTodo(id) ?: return null
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val updated = cur.copy(done = !cur.done, updatedAt = now)
+        upsertTodo(updated)
+        pushOutbox(
+            "update",
+            JSONObject().apply {
+                put("id", updated.id)
+                put("done", updated.done)
+                put("updated_at", updated.updatedAt)
+            }
+        )
+        return updated
+    }
+
+    fun cyclePriorityLocal(id: String): TodoItem? {
+        val cur = getTodo(id) ?: return null
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val updated = cur.copy(priority = (cur.priority + 1) % 3, updatedAt = now)
+        upsertTodo(updated)
+        pushOutbox(
+            "update",
+            JSONObject().apply {
+                put("id", updated.id)
+                put("priority", updated.priority)
+                put("updated_at", updated.updatedAt)
+            }
+        )
+        return updated
+    }
+
+    fun deleteLocal(id: String) {
+        val cur = getTodo(id) ?: return
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        upsertTodo(cur.copy(deleted = true, updatedAt = now))
+        pushOutbox("delete", JSONObject().apply { put("id", id) })
+    }
+
+    private fun nextSortOrder(): Double {
+        readableDatabase.rawQuery("SELECT MAX(sort_order) FROM todos WHERE deleted = 0", null).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                return c.getDouble(0) + 1000.0
+            }
+        }
+        return 1000.0
+    }
+
+    private fun pushOutbox(op: String, payload: JSONObject) {
+        val cv = ContentValues().apply {
+            put("op", op)
+            put("payload", payload.toString())
+        }
+        writableDatabase.insert("outbox", null, cv)
+    }
+
+    fun peekOutbox(): List<OutboxEntry> {
+        val out = mutableListOf<OutboxEntry>()
+        readableDatabase.rawQuery("SELECT seq, op, payload FROM outbox ORDER BY seq ASC", null).use { c ->
+            while (c.moveToNext()) {
+                out.add(OutboxEntry(c.getLong(0), c.getString(1), JSONObject(c.getString(2))))
+            }
+        }
+        return out
+    }
+
+    fun popOutbox(seq: Long) {
+        writableDatabase.delete("outbox", "seq = ?", arrayOf(seq.toString()))
+    }
+
+    companion object {
+        fun parseConnectionUri(raw: String): Pair<String, String>? {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("todoru://")) return null
+            val rest = trimmed.removePrefix("todoru://")
+            val idx = rest.lastIndexOf('#')
+            if (idx <= 0) return null
+            val server = rest.substring(0, idx).trim().trimEnd('/')
+            val token = rest.substring(idx + 1).trim()
+            if (!(server.startsWith("http://") || server.startsWith("https://")) || token.isEmpty()) {
+                return null
+            }
+            return server to token
+        }
+
+        fun parsePriorityPrefix(input: String): Pair<Int, String> {
+            val t = input.trim()
+            if (t.startsWith("!!")) {
+                val rest = t.removePrefix("!!").trim()
+                if (rest.isNotEmpty()) return 2 to rest
+            }
+            if (t.startsWith("!")) {
+                val rest = t.removePrefix("!").trim()
+                if (rest.isNotEmpty()) return 1 to rest
+            }
+            return 0 to t
+        }
+    }
+}

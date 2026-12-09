@@ -1,0 +1,3 @@
+-keep class io.todoru.app.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

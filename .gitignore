@@ -1,0 +1,24 @@
+# Rust
+/target
+Cargo.lock
+
+# Local config & databases
+*.db
+*.db-wal
+*.db-shm
+.env
+config.local.json
+
+# Android
+android/.gradle/
+android/.idea/
+android/local.properties
+android/app/build/
+android/build/
+*.keystore
+*.jks
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

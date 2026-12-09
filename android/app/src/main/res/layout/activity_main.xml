@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF101216"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <!-- Minimal top strip: offline dot + refresh + settings dots -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/main_offline_dot"
+            android:layout_width="6dp"
+            android:layout_height="6dp"
+            android:src="@drawable/ic_offline_dot"
+            android:visibility="gone"
+            android:contentDescription="" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/btn_main_refresh"
+            android:layout_width="36dp"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:text="⟳"
+            android:textColor="#80E6E8EC"
+            android:textSize="17sp" />
+
+        <TextView
+            android:id="@+id/btn_main_settings"
+            android:layout_width="36dp"
+            android:layout_height="32dp"
+            android:gravity="center"
+            android:text="•••"
+            android:textColor="#80E6E8EC"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Collapsible inline settings -->
+    <LinearLayout
+        android:id="@+id/panel_settings"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_widget_card"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/input_uri"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#14FFFFFF"
+            android:hint="todoru://https://host#token"
+            android:inputType="textUri"
+            android:padding="8dp"
+            android:singleLine="true"
+            android:textColor="#FFE6E8EC"
+            android:textColorHint="#44E6E8EC"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/input_ca_pem"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:layout_marginTop="6dp"
+            android:background="#0DFFFFFF"
+            android:gravity="top|start"
+            android:hint="-----BEGIN CERTIFICATE----- (optional)"
+            android:inputType="textMultiLine"
+            android:padding="8dp"
+            android:textColor="#AA9AA3B2"
+            android:textColorHint="#33E6E8EC"
+            android:textSize="10sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_copy_uri"
+                android:layout_width="38dp"
+                android:layout_height="30dp"
+                android:layout_marginEnd="8dp"
+                android:background="#14FFFFFF"
+                android:gravity="center"
+                android:text="⧉"
+                android:textColor="#CCE6E8EC"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btn_save_settings"
+                android:layout_width="38dp"
+                android:layout_height="30dp"
+                android:background="#333FB950"
+                android:gravity="center"
+                android:text="✓"
+                android:textColor="#FFE6E8EC"
+                android:textSize="15sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Scrollable list -->
+    <ListView
+        android:id="@+id/main_list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:divider="@android:color/transparent"
+        android:dividerHeight="2dp"
+        android:scrollbars="none" />
+
+    <!-- Hairline -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginBottom="4dp"
+        android:background="#18FFFFFF" />
+
+    <!-- Frameless quick-add bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:text="+"
+            android:textColor="#55E6E8EC"
+            android:textSize="18sp" />
+
+        <EditText
+            android:id="@+id/main_input"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:imeOptions="actionDone"
+            android:inputType="textCapSentences"
+            android:singleLine="true"
+            android:textColor="#FFE6E8EC"
+            android:textCursorDrawable="@null"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <!-- Ultra-thin completed toggle hairline -->
+    <FrameLayout
+        android:id="@+id/btn_toggle_completed"
+        android:layout_width="match_parent"
+        android:layout_height="18dp"
+        android:visibility="gone">
+        <View
+            android:layout_width="32dp"
+            android:layout_height="2dp"
+            android:layout_gravity="center"
+            android:background="#33FFFFFF" />
+    </FrameLayout>
+
+</LinearLayout>
