@@ -41,7 +41,16 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private sealed class ListRow {
-        data class Todo(val item: TodoItem) : ListRow()
+        data class Todo(
+            val item: TodoItem,
+            val isSub: Boolean = false,
+            val subDone: Int = 0,
+            val subTotal: Int = 0,
+            val expanded: Boolean = false,
+            val parentLabel: String? = null
+        ) : ListRow()
+
+        data class AddSubRow(val parentId: String) : ListRow()
         data class DateHeader(val label: String) : ListRow()
     }
 
@@ -49,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var adapter: TodoAdapter
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var showCompleted = false
+    private var expandedParentId: String? = null
     private val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
 
     private var pkgVer: String = "dev"
@@ -391,18 +401,60 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showAddSubDialog(parentId: String) {
+        val edit = EditText(this).apply {
+            hint = "添加子待办"
+            setTextColor(Color.parseColor("#FFE6E8EC"))
+            setHintTextColor(Color.parseColor("#55E6E8EC"))
+            setBackgroundColor(Color.parseColor("#18FFFFFF"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            val pad = dp(12).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setView(edit)
+            .setPositiveButton("添加") { _, _ ->
+                val text = edit.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    store.createLocal(text, parentId = parentId)
+                    expandedParentId = parentId
+                    render()
+                    TodoruWidgetProvider.notifyAllWidgets(this)
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun showRowMenu(item: TodoItem) {
-        val actions = arrayOf(
-            if (item.done) "恢复为待办" else "完成并归档",
-            "切换优先级",
-            "删除"
-        )
+        val isTopActive = item.parentId == null && !item.done
+        val actions = if (isTopActive) {
+            arrayOf("添加子待办", "完成并归档", "切换优先级", "删除")
+        } else {
+            arrayOf(if (item.done) "恢复为待办" else "完成并归档", "切换优先级", "删除")
+        }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> store.toggleDoneLocal(item.id)
-                    1 -> store.cyclePriorityLocal(item.id)
-                    2 -> store.deleteLocal(item.id)
+                if (isTopActive) {
+                    when (which) {
+                        0 -> {
+                            expandedParentId = item.id
+                            render()
+                            showAddSubDialog(item.id)
+                            return@setItems
+                        }
+                        1 -> store.toggleDoneLocal(item.id)
+                        2 -> store.cyclePriorityLocal(item.id)
+                        3 -> store.deleteLocal(item.id)
+                    }
+                } else {
+                    when (which) {
+                        0 -> store.toggleDoneLocal(item.id)
+                        1 -> store.cyclePriorityLocal(item.id)
+                        2 -> store.deleteLocal(item.id)
+                    }
                 }
                 render()
                 TodoruWidgetProvider.notifyAllWidgets(this)
@@ -413,10 +465,62 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        val active = store.listActive()
-        val completed = store.listCompleted()
+        val all = store.listAllNonDeleted()
+        val parentTitles = HashMap<String, String>()
+        val subCounts = HashMap<String, Pair<Int, Int>>()
+        val activeChildren = HashMap<String, MutableList<TodoItem>>()
+        val topActive = mutableListOf<TodoItem>()
+        val completed = mutableListOf<TodoItem>()
+
+        for (t in all) {
+            if (t.parentId == null) {
+                parentTitles[t.id] = t.title.substringBefore('\n').trim()
+            }
+        }
+        for (t in all) {
+            val pid = t.parentId
+            if (pid != null) {
+                val prev = subCounts[pid] ?: (0 to 0)
+                subCounts[pid] = (prev.first + if (t.done) 1 else 0) to (prev.second + 1)
+                if (t.done) {
+                    completed.add(t)
+                } else {
+                    activeChildren.getOrPut(pid) { mutableListOf() }.add(t)
+                }
+            } else if (t.done) {
+                completed.add(t)
+            } else {
+                topActive.add(t)
+            }
+        }
+        completed.sortByDescending { it.completedAt ?: it.updatedAt }
+
         val rows = mutableListOf<ListRow>()
-        for (a in active) rows.add(ListRow.Todo(a))
+        var expandedStillExists = false
+        for (p in topActive) {
+            val counts = subCounts[p.id] ?: (0 to 0)
+            val isExpanded = expandedParentId == p.id
+            if (isExpanded) expandedStillExists = true
+            rows.add(
+                ListRow.Todo(
+                    item = p,
+                    isSub = false,
+                    subDone = counts.first,
+                    subTotal = counts.second,
+                    expanded = isExpanded
+                )
+            )
+            if (isExpanded) {
+                activeChildren[p.id]?.forEach { child ->
+                    rows.add(ListRow.Todo(item = child, isSub = true))
+                }
+                rows.add(ListRow.AddSubRow(p.id))
+            }
+        }
+        if (expandedParentId != null && !expandedStillExists) {
+            expandedParentId = null
+        }
+
         if (showCompleted) {
             var lastDate = ""
             for (c in completed) {
@@ -425,7 +529,8 @@ class MainActivity : Activity() {
                     rows.add(ListRow.DateHeader(d))
                     lastDate = d
                 }
-                rows.add(ListRow.Todo(c))
+                val pLabel = c.parentId?.let { parentTitles[it] }
+                rows.add(ListRow.Todo(item = c, parentLabel = pLabel))
             }
         }
         adapter.submit(rows)
@@ -446,10 +551,11 @@ class MainActivity : Activity() {
         override fun getCount(): Int = rows.size
         override fun getItem(position: Int): Any = rows[position]
         override fun getItemId(position: Int): Long = position.toLong()
-        override fun getViewTypeCount(): Int = 2
+        override fun getViewTypeCount(): Int = 3
         override fun getItemViewType(position: Int): Int = when (rows[position]) {
             is ListRow.Todo -> 0
             is ListRow.DateHeader -> 1
+            is ListRow.AddSubRow -> 2
         }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
@@ -464,6 +570,17 @@ class MainActivity : Activity() {
                     return tv
                 }
 
+                is ListRow.AddSubRow -> {
+                    val tv = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
+                        textSize = 12.5f
+                        setTextColor(Color.parseColor("#66E6E8EC"))
+                        setPadding(dp(36).toInt(), dp(6).toInt(), dp(12).toInt(), dp(8).toInt())
+                    }
+                    tv.text = "+ 添加子待办"
+                    tv.setOnClickListener { showAddSubDialog(row.parentId) }
+                    return tv
+                }
+
                 is ListRow.Todo -> {
                     val view = convertView ?: LayoutInflater.from(this@MainActivity)
                         .inflate(R.layout.widget_todo_item, parent, false)
@@ -471,10 +588,14 @@ class MainActivity : Activity() {
                     view.translationX = 0f
                     view.alpha = 1f
 
+                    val leftPad = if (row.isSub) dp(22).toInt() else dp(2).toInt()
+                    view.setPadding(leftPad, 0, dp(4).toInt(), 0)
+
                     val item = row.item
                     val prio = view.findViewById<View>(R.id.widget_item_prio)
                     val check = view.findViewById<ImageView>(R.id.widget_item_check)
                     val title = view.findViewById<TextView>(R.id.widget_item_title)
+                    val badge = view.findViewById<TextView>(R.id.widget_item_badge)
 
                     prio.setBackgroundColor(
                         when (item.priority) {
@@ -486,16 +607,35 @@ class MainActivity : Activity() {
                     check.setImageResource(
                         if (item.done) R.drawable.ic_checkbox_checked else R.drawable.ic_checkbox_unchecked
                     )
-                    val preview = item.title.substringBefore('\n').let { first ->
+                    val basePreview = item.title.substringBefore('\n').let { first ->
                         if (item.title.contains('\n')) "${first.trimEnd()} ···" else item.title
                     }
-                    title.text = preview
+                    title.text = if (row.parentLabel != null) "${row.parentLabel} / $basePreview" else basePreview
                     if (item.done) {
                         title.setTextColor(Color.parseColor("#55E6E8EC"))
                         title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
                     } else {
                         title.setTextColor(Color.parseColor("#FFE6E8EC"))
                         title.paintFlags = title.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+                    }
+
+                    if (!row.isSub && !item.done && row.subTotal > 0) {
+                        badge.visibility = View.VISIBLE
+                        badge.text = "${row.subDone}/${row.subTotal} ${if (row.expanded) "▴" else "▾"}"
+                        badge.setTextColor(
+                            Color.parseColor(
+                                if (row.subDone >= row.subTotal) "#CC3FB950"
+                                else if (row.expanded) "#DDE6E8EC"
+                                else "#999AA3B2"
+                            )
+                        )
+                        badge.setOnClickListener {
+                            expandedParentId = if (expandedParentId == item.id) null else item.id
+                            render()
+                        }
+                    } else {
+                        badge.visibility = View.GONE
+                        badge.setOnClickListener(null)
                     }
 
                     prio.setOnClickListener {

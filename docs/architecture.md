@@ -22,10 +22,11 @@ Server database (`crates/server/src/db.rs`):
 ```sql
 users  (id PK, name UNIQUE, email NULL, created_at)
 tokens (id PK, user_id FK CASCADE, token_hash UNIQUE, label, created_at, last_used_at)
-todos  (id PK, user_id FK CASCADE, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted)
+todos  (id PK, user_id FK CASCADE, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id NULL, deleted)
 ```
 
 - **Auth & Isolation**: Each user can hold multiple device tokens (`users` 1:N `tokens`). Only `SHA-256(token)` is persisted. Every SQL query filters by `user_id`, and SSE broadcasts are isolated per `user_id` (`EventHub`).
+- **Single-Level Sub-Todos**: Optional `parent_id` creates a strictly 1-level parent/child relationship (nested attempts flatten to top-level parent). Deleting a parent cascades soft-delete (`deleted = 1`) and SSE `delete` events to its children. Completing all children never auto-completes the parent.
 - **Ordering**: `done ASC, priority DESC, sort_order ASC, created_at ASC`. Completed history sorts by `COALESCE(completed_at, updated_at) DESC`.
 - **Soft Delete**: `deleted = 1` preserves tombstones so delta sync propagates deletions across offline devices.
 

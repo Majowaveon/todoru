@@ -218,7 +218,7 @@ async fn delete_todo(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let user = require_auth(&state, &headers)?;
-    let updated_at = state.db.delete_todo(&user.user_id, &id)?;
+    let (updated_at, child_ids) = state.db.delete_todo(&user.user_id, &id)?;
     state.hub.publish(
         &user.user_id,
         SseEvent::Delete {
@@ -226,6 +226,15 @@ async fn delete_todo(
             updated_at,
         },
     );
+    for cid in child_ids {
+        state.hub.publish(
+            &user.user_id,
+            SseEvent::Delete {
+                id: cid,
+                updated_at,
+            },
+        );
+    }
     Ok(Json(serde_json::json!({
         "id": id,
         "deleted": true,
@@ -382,5 +391,107 @@ mod tests {
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let sync_a: SyncResponse = serde_json::from_slice(&body).unwrap();
         assert!(sync_a.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn single_level_subtodos_and_cascade_delete() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, tok) = db.create_user("kurisu", None, "pc").unwrap();
+        let app = router(AppState {
+            db,
+            hub: EventHub::new(),
+            bootstrap_limiter: Arc::new(Mutex::new(HashMap::new())),
+        });
+
+        // Create parent todo
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"title":"Thesis project"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let parent: todoru_core::TodoItem =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(parent.parent_id, None);
+
+        // Create child todo
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"title":"Run baseline","parent_id":"{}"}}"#,
+                        parent.id
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let child: todoru_core::TodoItem =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
+
+        // Attempting a grandchild flattens to top-level parent
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"title":"Nested attempt","parent_id":"{}"}}"#,
+                        child.id
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let grandchild: todoru_core::TodoItem =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(grandchild.parent_id.as_deref(), Some(parent.id.as_str()));
+
+        // Deleting parent soft-deletes children too
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/todos/{}", parent.id))
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sync: SyncResponse =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(sync.items.is_empty());
     }
 }

@@ -44,6 +44,7 @@ class FloatingEdgeService : Service() {
     private var cardView: View? = null
     private var cardAdapter: OverlayAdapter? = null
     private var expanded = false
+    private var expandedParentId: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,7 +62,7 @@ class FloatingEdgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_REFRESH_UI) {
-            cardAdapter?.submit(store.listActive())
+            refreshOverlayRows()
         }
         return START_STICKY
     }
@@ -174,7 +175,7 @@ class FloatingEdgeService : Service() {
         val adapter = OverlayAdapter()
         cardAdapter = adapter
         listView.adapter = adapter
-        adapter.submit(store.listActive())
+        refreshOverlayRows()
 
         card.findViewById<View>(R.id.btn_overlay_collapse).setOnClickListener { collapseCard() }
         card.findViewById<View>(R.id.btn_overlay_refresh).setOnClickListener { triggerSync() }
@@ -189,9 +190,9 @@ class FloatingEdgeService : Service() {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 val text = input.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
-                    store.createLocal(text)
+                    store.createLocal(text, parentId = expandedParentId)
                     input.setText("")
-                    adapter.submit(store.listActive())
+                    refreshOverlayRows()
                     TodoruWidgetProvider.notifyAllWidgets(this)
                     triggerSync()
                 }
@@ -258,22 +259,66 @@ class FloatingEdgeService : Service() {
             withContext(Dispatchers.IO) {
                 TodoruApi.syncAll(this@FloatingEdgeService, store)
             }
-            cardAdapter?.submit(store.listActive())
+            refreshOverlayRows()
             TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
         }
     }
 
-    private inner class OverlayAdapter : BaseAdapter() {
-        private var rows: List<TodoItem> = emptyList()
+    private data class OverlayRow(
+        val item: TodoItem,
+        val isSub: Boolean = false,
+        val subDone: Int = 0,
+        val subTotal: Int = 0,
+        val expanded: Boolean = false
+    )
 
-        fun submit(next: List<TodoItem>) {
+    private fun refreshOverlayRows() {
+        val all = store.listAllNonDeleted()
+        val counts = HashMap<String, Pair<Int, Int>>()
+        val activeKids = HashMap<String, MutableList<TodoItem>>()
+        val topActive = mutableListOf<TodoItem>()
+        for (t in all) {
+            val pid = t.parentId
+            if (pid != null) {
+                val prev = counts[pid] ?: (0 to 0)
+                counts[pid] = (prev.first + if (t.done) 1 else 0) to (prev.second + 1)
+                if (!t.done) {
+                    activeKids.getOrPut(pid) { mutableListOf() }.add(t)
+                }
+            } else if (!t.done) {
+                topActive.add(t)
+            }
+        }
+        val rows = mutableListOf<OverlayRow>()
+        var expandedExists = false
+        for (p in topActive) {
+            val c = counts[p.id] ?: (0 to 0)
+            val isExp = expandedParentId == p.id
+            if (isExp) expandedExists = true
+            rows.add(OverlayRow(p, isSub = false, subDone = c.first, subTotal = c.second, expanded = isExp))
+            if (isExp) {
+                activeKids[p.id]?.forEach { kid ->
+                    rows.add(OverlayRow(kid, isSub = true))
+                }
+            }
+        }
+        if (expandedParentId != null && !expandedExists) {
+            expandedParentId = null
+        }
+        cardAdapter?.submit(rows)
+    }
+
+    private inner class OverlayAdapter : BaseAdapter() {
+        private var rows: List<OverlayRow> = emptyList()
+
+        fun submit(next: List<OverlayRow>) {
             rows = next
             notifyDataSetChanged()
         }
 
         override fun getCount(): Int = rows.size
         override fun getItem(position: Int): Any = rows[position]
-        override fun getItemId(position: Int): Long = rows[position].id.hashCode().toLong()
+        override fun getItemId(position: Int): Long = rows[position].item.id.hashCode().toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val view = convertView ?: LayoutInflater.from(this@FloatingEdgeService)
@@ -282,10 +327,14 @@ class FloatingEdgeService : Service() {
             view.translationX = 0f
             view.alpha = 1f
 
-            val item = rows[position]
+            val row = rows[position]
+            val item = row.item
+            view.setPadding(if (row.isSub) dp(18) else dp(2), 0, dp(4), 0)
+
             val prio = view.findViewById<View>(R.id.widget_item_prio)
             val check = view.findViewById<ImageView>(R.id.widget_item_check)
             val title = view.findViewById<TextView>(R.id.widget_item_title)
+            val badge = view.findViewById<TextView>(R.id.widget_item_badge)
 
             prio.setBackgroundColor(
                 when (item.priority) {
@@ -301,16 +350,35 @@ class FloatingEdgeService : Service() {
             title.text = preview
             title.setTextColor(Color.parseColor("#FFE6E8EC"))
 
+            if (!row.isSub && row.subTotal > 0) {
+                badge.visibility = View.VISIBLE
+                badge.text = "${row.subDone}/${row.subTotal} ${if (row.expanded) "▴" else "▾"}"
+                badge.setTextColor(
+                    Color.parseColor(
+                        if (row.subDone >= row.subTotal) "#CC3FB950"
+                        else if (row.expanded) "#DDE6E8EC"
+                        else "#999AA3B2"
+                    )
+                )
+                badge.setOnClickListener {
+                    expandedParentId = if (expandedParentId == item.id) null else item.id
+                    refreshOverlayRows()
+                }
+            } else {
+                badge.visibility = View.GONE
+                badge.setOnClickListener(null)
+            }
+
             val commitArchive = {
                 store.toggleDoneLocal(item.id)
-                submit(store.listActive())
+                refreshOverlayRows()
                 TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
                 triggerSync()
             }
 
             prio.setOnClickListener {
                 store.cyclePriorityLocal(item.id)
-                submit(store.listActive())
+                refreshOverlayRows()
                 TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
                 triggerSync()
             }

@@ -25,6 +25,8 @@ pub struct TodoItem {
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     #[serde(default)]
     pub deleted: bool,
 }
@@ -38,6 +40,8 @@ pub struct CreateTodoRequest {
     pub priority: u8,
     #[serde(default)]
     pub sort_order: Option<f64>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     #[serde(default)]
     pub updated_at: Option<i64>,
 }
@@ -54,6 +58,8 @@ pub struct UpdateTodoRequest {
     pub sort_order: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }

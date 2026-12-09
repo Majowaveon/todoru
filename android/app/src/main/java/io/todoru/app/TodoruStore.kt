@@ -16,6 +16,7 @@ data class TodoItem(
     val createdAt: Long,
     val updatedAt: Long,
     val completedAt: Long? = null,
+    val parentId: String? = null,
     val deleted: Boolean = false
 )
 
@@ -33,7 +34,7 @@ data class ConnectionConfig(
     fun uri(): String = "todoru://${serverUrl.trimEnd('/')}#$token"
 }
 
-class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 2) {
+class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 3) {
 
     private val prefs = context.applicationContext.getSharedPreferences("todoru_prefs", Context.MODE_PRIVATE)
 
@@ -49,6 +50,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 completed_at INTEGER,
+                parent_id TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -68,6 +70,12 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         if (oldVersion < 2) {
             try {
                 db.execSQL("ALTER TABLE todos ADD COLUMN completed_at INTEGER")
+            } catch (_: Exception) {
+            }
+        }
+        if (oldVersion < 3) {
+            try {
+                db.execSQL("ALTER TABLE todos ADD COLUMN parent_id TEXT")
             } catch (_: Exception) {
             }
         }
@@ -137,9 +145,12 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         val existing = queryTodos("deleted = 0")
         clearTodos()
         val now = System.currentTimeMillis()
-        for (old in existing) {
-            val freshId = UUID.randomUUID().toString()
-            val item = old.copy(id = freshId, updatedAt = now)
+        val idMap = existing.associate { it.id to UUID.randomUUID().toString() }
+        val ordered = existing.filter { it.parentId == null } + existing.filter { it.parentId != null }
+        for (old in ordered) {
+            val freshId = idMap[old.id] ?: UUID.randomUUID().toString()
+            val freshParent = old.parentId?.let { idMap[it] }
+            val item = old.copy(id = freshId, parentId = freshParent, updatedAt = now)
             upsertTodo(item)
             pushOutbox(
                 "create",
@@ -148,6 +159,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                     put("title", item.title)
                     put("priority", item.priority)
                     put("sort_order", item.sortOrder)
+                    if (item.parentId != null) put("parent_id", item.parentId)
                     put("updated_at", item.updatedAt)
                 }
             )
@@ -165,6 +177,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         }
     }
 
+    fun listAllNonDeleted(): List<TodoItem> = queryTodos("deleted = 0")
+
     fun listActive(): List<TodoItem> = queryTodos("deleted = 0 AND done = 0")
 
     fun listCompleted(): List<TodoItem> = queryTodos("deleted = 0 AND done = 1")
@@ -174,7 +188,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         val out = mutableListOf<TodoItem>()
         readableDatabase.rawQuery(
             """
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
             FROM todos
             WHERE $where
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -192,7 +206,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                         createdAt = c.getLong(5),
                         updatedAt = c.getLong(6),
                         completedAt = if (c.isNull(7)) null else c.getLong(7),
-                        deleted = c.getInt(8) != 0
+                        parentId = if (c.isNull(8)) null else c.getString(8)?.takeIf { it.isNotBlank() },
+                        deleted = c.getInt(9) != 0
                     )
                 )
             }
@@ -202,7 +217,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun getTodo(id: String): TodoItem? {
         readableDatabase.rawQuery(
-            "SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted FROM todos WHERE id = ?",
+            "SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted FROM todos WHERE id = ?",
             arrayOf(id)
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -215,7 +230,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 createdAt = c.getLong(5),
                 updatedAt = c.getLong(6),
                 completedAt = if (c.isNull(7)) null else c.getLong(7),
-                deleted = c.getInt(8) != 0
+                parentId = if (c.isNull(8)) null else c.getString(8)?.takeIf { it.isNotBlank() },
+                deleted = c.getInt(9) != 0
             )
         }
     }
@@ -232,14 +248,16 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             put("created_at", item.createdAt)
             put("updated_at", item.updatedAt)
             if (item.completedAt != null) put("completed_at", item.completedAt) else putNull("completed_at")
+            if (!item.parentId.isNullOrBlank()) put("parent_id", item.parentId) else putNull("parent_id")
             put("deleted", if (item.deleted) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("todos", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun createLocal(rawInput: String): TodoItem? {
+    fun createLocal(rawInput: String, parentId: String? = null): TodoItem? {
         val (prio, title) = parsePriorityPrefix(rawInput)
         if (title.isEmpty()) return null
+        val cleanParent = parentId?.trim()?.takeIf { it.isNotEmpty() }
         val now = System.currentTimeMillis()
         val sort = nextSortOrder()
         val item = TodoItem(
@@ -251,6 +269,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             createdAt = now,
             updatedAt = now,
             completedAt = null,
+            parentId = cleanParent,
             deleted = false
         )
         upsertTodo(item)
@@ -261,6 +280,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 put("title", item.title)
                 put("priority", item.priority)
                 put("sort_order", item.sortOrder)
+                if (item.parentId != null) put("parent_id", item.parentId)
                 put("updated_at", item.updatedAt)
             }
         )
@@ -324,6 +344,10 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         val cur = getTodo(id) ?: return
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
         upsertTodo(cur.copy(deleted = true, updatedAt = now))
+        writableDatabase.execSQL(
+            "UPDATE todos SET deleted = 1, updated_at = MAX(updated_at, ?) WHERE parent_id = ?",
+            arrayOf(now, id)
+        )
         pushOutbox("delete", JSONObject().apply { put("id", id) })
     }
 

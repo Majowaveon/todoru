@@ -44,6 +44,7 @@ impl LocalStore {
                 created_at   INTEGER NOT NULL,
                 updated_at   INTEGER NOT NULL,
                 completed_at INTEGER,
+                parent_id    TEXT,
                 deleted      INTEGER NOT NULL DEFAULT 0
             );
 
@@ -59,6 +60,7 @@ impl LocalStore {
             "#,
         )?;
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
+        let _ = conn.execute("ALTER TABLE todos ADD COLUMN parent_id TEXT", []);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -68,7 +70,7 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = match conn.prepare(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
             FROM todos
             WHERE deleted = 0
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -87,7 +89,8 @@ impl LocalStore {
                 created_at: r.get(5)?,
                 updated_at: r.get(6)?,
                 completed_at: r.get(7)?,
-                deleted: r.get::<_, i64>(8)? != 0,
+                parent_id: r.get(8)?,
+                deleted: r.get::<_, i64>(9)? != 0,
             })
         });
         match rows {
@@ -100,7 +103,7 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         conn.query_row(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
             FROM todos WHERE id = ?1
             "#,
             params![id],
@@ -114,7 +117,8 @@ impl LocalStore {
                     created_at: r.get(5)?,
                     updated_at: r.get(6)?,
                     completed_at: r.get(7)?,
-                    deleted: r.get::<_, i64>(8)? != 0,
+                    parent_id: r.get(8)?,
+                    deleted: r.get::<_, i64>(9)? != 0,
                 })
             },
         )
@@ -141,8 +145,8 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute(
             r#"
-            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 done = excluded.done,
@@ -150,6 +154,7 @@ impl LocalStore {
                 sort_order = excluded.sort_order,
                 updated_at = excluded.updated_at,
                 completed_at = excluded.completed_at,
+                parent_id = excluded.parent_id,
                 deleted = excluded.deleted
             WHERE excluded.updated_at >= todos.updated_at
             "#,
@@ -162,6 +167,7 @@ impl LocalStore {
                 item.created_at,
                 item.updated_at,
                 item.completed_at,
+                item.parent_id,
                 if item.deleted { 1 } else { 0 },
             ],
         );
@@ -170,7 +176,7 @@ impl LocalStore {
     pub fn mark_deleted(&self, id: &str, updated_at: i64) {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute(
-            "UPDATE todos SET deleted = 1, updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            "UPDATE todos SET deleted = 1, updated_at = MAX(updated_at, ?1) WHERE id = ?2 OR parent_id = ?2",
             params![updated_at, id],
         );
     }
@@ -187,11 +193,27 @@ impl LocalStore {
         let existing = self.list_visible();
         self.clear_all_todos();
         let now = todoru_core::now_ms();
-        for mut item in existing {
-            let new_todo_id = todoru_core::new_id();
+        let mut id_map = std::collections::HashMap::new();
+        for item in &existing {
+            id_map.insert(item.id.clone(), todoru_core::new_id());
+        }
+        // Queue parents before children so parent_id always exists first on server
+        let (parents, children): (Vec<_>, Vec<_>) = existing
+            .into_iter()
+            .partition(|it| it.parent_id.is_none());
+        for mut item in parents.into_iter().chain(children.into_iter()) {
+            let new_todo_id = id_map
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_else(todoru_core::new_id);
+            let remapped_parent = item
+                .parent_id
+                .as_ref()
+                .and_then(|pid| id_map.get(pid).cloned());
             let was_done = item.done;
             let comp_at = item.completed_at;
             item.id = new_todo_id.clone();
+            item.parent_id = remapped_parent;
             item.updated_at = now;
             self.upsert_todo(&item);
             self.push_outbox(&OutboxOp::Create { item: item.clone() });

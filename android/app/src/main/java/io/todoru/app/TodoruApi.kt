@@ -258,6 +258,7 @@ object TodoruApi {
         val id = obj.optString("id")
         if (id.isEmpty()) return null
         val compAt = if (obj.isNull("completed_at")) null else obj.optLong("completed_at")
+        val parentId = if (obj.isNull("parent_id")) null else obj.optString("parent_id", "").takeIf { it.isNotBlank() }
         return TodoItem(
             id = id,
             title = obj.optString("title", ""),
@@ -267,6 +268,7 @@ object TodoruApi {
             createdAt = obj.optLong("created_at", 0L),
             updatedAt = obj.optLong("updated_at", 0L),
             completedAt = compAt,
+            parentId = parentId,
             deleted = obj.optBoolean("deleted", false)
         )
     }

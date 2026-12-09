@@ -1,10 +1,16 @@
 export struct UiTodo {
     id: string,
+    parent-id: string,
     title: string,
     preview: string,
     done: bool,
     completing: bool,
     priority: int,
+    is-sub: bool,
+    is-sub-input: bool,
+    sub-done: int,
+    sub-total: int,
+    expanded: bool,
 }
 
 export struct UiCompletedRow {
@@ -25,6 +31,10 @@ export component AppWindow inherits Window {
     in-out property <string> build-version: "dev";
     in-out property <int> completed-count: 0;
     in-out property <string> draft-text: "";
+    in-out property <string> sub-draft-text: "";
+    in-out property <bool> sub-input-focused: false;
+    in-out property <bool> auto-focus-sub-input: false;
+    in-out property <string> expanded-parent-id: "";
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
     in-out property <int> editing-lines: 1;
@@ -41,8 +51,8 @@ export component AppWindow inherits Window {
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
-    // True whenever any text input (quick-add, inline todo edit, or settings inputs) has internal focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || (root.editing-id != "");
+    // True whenever any text input (quick-add, inline sub-add, inline todo edit, or settings inputs) has internal focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.editing-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -50,7 +60,10 @@ export component AppWindow inherits Window {
     callback toggle-settings();
     callback close-settings();
     callback toggle-completed();
+    callback toggle-expand(string);
+    callback start-add-sub(string);
     callback submit-new(string);
+    callback submit-sub(string, string);
     callback complete-item(string);
     callback restore-item(string);
     callback cycle-priority(string);
@@ -88,6 +101,13 @@ export component AppWindow inherits Window {
             if (event.text == Key.Escape) {
                 if (root.editing-id != "") {
                     root.cancel-edit();
+                    return accept;
+                } else if (root.sub-input-focused && root.sub-draft-text != "") {
+                    root.sub-draft-text = "";
+                    return accept;
+                } else if (root.sub-input-focused && root.expanded-parent-id != "") {
+                    root.sub-input-focused = false;
+                    root.toggle-expand(root.expanded-parent-id);
                     return accept;
                 } else if (root.settings-open) {
                     root.close-settings();
@@ -638,23 +658,88 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         spacing: 1px;
 
-                        // Active tasks (SINGLE-CLICK text to expand & edit multi-line; ZERO vertical text jump!)
+                        // Active tasks (top-level + single-open accordion children + inline sub-todo input)
                         for item in root.active-items: row := Rectangle {
-                            property <bool> is-editing: root.editing-id == item.id;
-                            height: (is-editing && root.editing-lines > 1) ? min(148px, root.editing-lines * 20px + 14px) : 32px;
+                            property <bool> is-editing: !item.is-sub-input && root.editing-id == item.id;
+                            height: item.is-sub-input ? 28px
+                                : ((is-editing && root.editing-lines > 1) ? min(148px, root.editing-lines * 20px + 14px) : 32px);
                             border-radius: 6px;
-                            background: is-editing ? #FFFFFF16 : (row-touch.has-hover ? #FFFFFF0D : transparent);
+                            background: item.is-sub-input ? (root.sub-input-focused ? #FFFFFF0D : transparent)
+                                : (is-editing ? #FFFFFF16 : (row-touch.has-hover ? #FFFFFF0D : transparent));
+
+                            // Subtle vertical tree guide for expanded children & inline sub-input
+                            if item.is-sub: Rectangle {
+                                x: 11px;
+                                y: 0px;
+                                width: 1px;
+                                height: item.is-sub-input ? (parent.height - 6px) : parent.height;
+                                background: #FFFFFF1A;
+                            }
 
                             row-touch := TouchArea {
+                                visible: !item.is-sub-input;
                                 width: 100%;
                                 height: 100%;
                                 moved => { root.panel-pointer-moved(); }
                             }
 
-                            HorizontalLayout {
+                            // Inline sub-todo input row (appears at bottom of currently expanded parent)
+                            if item.is-sub-input: sub-scope := FocusScope {
                                 width: parent.width;
                                 height: parent.height;
-                                padding-left: 2px;
+
+                                capture-key-pressed(ev) => {
+                                    if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                        if (root.sub-draft-text != "") {
+                                            root.submit-sub(item.parent-id, root.sub-draft-text);
+                                            root.sub-draft-text = "";
+                                        }
+                                        return accept;
+                                    }
+                                    reject
+                                }
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    height: 100%;
+                                    padding-left: 22px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "+";
+                                        font-size: 13px;
+                                        color: root.sub-input-focused ? #FFFFFF66 : #FFFFFF30;
+                                        vertical-alignment: center;
+                                    }
+
+                                    sub-input := TextInput {
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        font-size: 12.5px;
+                                        color: #E6E8EC;
+                                        text <=> root.sub-draft-text;
+                                        single-line: true;
+                                        init => {
+                                            if (root.auto-focus-sub-input) {
+                                                self.focus();
+                                                root.auto-focus-sub-input = false;
+                                            }
+                                        }
+                                        changed has-focus => {
+                                            root.sub-input-focused = self.has-focus;
+                                            if (self.has-focus) {
+                                                root.commit-active-edit();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if !item.is-sub-input: HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: item.is-sub ? 18px : 2px;
                                 padding-right: 4px;
                                 spacing: 7px;
 
@@ -680,7 +765,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                // Complete circle
+                                // Complete circle (parents ALWAYS require manual click; shows subtle progress indicator when sub-todos exist)
                                 chk-touch := TouchArea {
                                     width: 20px;
                                     height: 100%;
@@ -698,8 +783,20 @@ export component AppWindow inherits Window {
                                         border-radius: 7.5px;
                                         border-width: 1.5px;
                                         border-color: item.completing ? #3FB950
-                                            : (chk-touch.has-hover ? #3FB950CC : #8A93A299);
+                                            : (chk-touch.has-hover ? #3FB950CC
+                                                : (item.sub-total > 0 && item.sub-done >= item.sub-total ? #3FB950AA
+                                                    : (item.sub-total > 0 && item.sub-done > 0 ? #9AA3B2CC : #8A93A299)));
                                         background: item.completing ? #3FB950 : transparent;
+
+                                        // Subtle inner progress dot for active parent groups with partial/complete sub-todos
+                                        if !item.completing && !chk-touch.has-hover && item.sub-total > 0 && item.sub-done > 0: Rectangle {
+                                            x: 4.5px;
+                                            y: 4.5px;
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 3px;
+                                            background: item.sub-done >= item.sub-total ? #3FB950CC : #3FB95088;
+                                        }
 
                                         if item.completing || chk-touch.has-hover: Path {
                                             x: 2.5px;
@@ -764,6 +861,61 @@ export component AppWindow inherits Window {
                                             text: item.preview;
                                             overflow: elide;
                                         }
+                                    }
+                                }
+
+                                // Single-open accordion progress badge ("2/5 ▾" / "2/5 ▴")
+                                if !item.is-sub && item.sub-total > 0: badge-touch := TouchArea {
+                                    width: badge-txt.preferred-width + 8px;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.toggle-expand(item.id);
+                                    }
+                                    moved => { root.panel-pointer-moved(); }
+
+                                    Rectangle {
+                                        y: 7px;
+                                        width: parent.width;
+                                        height: 18px;
+                                        border-radius: 4px;
+                                        background: badge-touch.has-hover ? #FFFFFF14 : (item.expanded ? #FFFFFF0B : transparent);
+
+                                        badge-txt := Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            font-size: 10.5px;
+                                            color: item.sub-done >= item.sub-total ? #3FB950CC
+                                                : (badge-touch.has-hover || item.expanded ? #D8DEE9CC : #9AA3B288);
+                                            text: item.sub-done + "/" + item.sub-total + (item.expanded ? " ▴" : " ▾");
+                                        }
+                                    }
+                                }
+
+                                // Hover '+' icon on top-level tasks to add a sub-todo directly (turns any task into a group)
+                                if !item.is-sub: addsub-touch := TouchArea {
+                                    width: (row-touch.has-hover || addsub-touch.has-hover || is-editing) ? 20px : 0px;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.start-add-sub(item.id);
+                                    }
+                                    moved => { root.panel-pointer-moved(); }
+
+                                    if row-touch.has-hover || addsub-touch.has-hover || is-editing: Path {
+                                        x: 4px;
+                                        y: 10px;
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 12;
+                                        viewbox-height: 12;
+                                        stroke: addsub-touch.has-hover ? #E6E8EC : #FFFFFF55;
+                                        stroke-width: 1.4px;
+                                        commands: "M 6 2 L 6 10 M 2 6 L 10 6";
                                     }
                                 }
 

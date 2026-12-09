@@ -277,6 +277,7 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
                     title: item.title.clone(),
                     priority: item.priority,
                     sort_order: Some(item.sort_order),
+                    parent_id: item.parent_id.clone(),
                     updated_at: Some(item.updated_at),
                 };
                 let resp = client

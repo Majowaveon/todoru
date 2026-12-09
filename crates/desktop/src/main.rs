@@ -25,7 +25,7 @@ use slint::{
     TimerMode, VecModel,
 };
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -392,6 +392,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let etxt = win.get_editing_text().to_string();
                 commit_inline_edit(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, &eid, &etxt);
             }
+            if win.get_sub_input_focused() {
+                win.set_sub_input_focused(false);
+            }
             dock_poll.borrow_mut().startup_hold = false;
         }
 
@@ -405,7 +408,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let st = dock_poll.borrow();
                 let busy = st.drag.is_some()
                     || st.resize.is_some()
-                    || (fg && (win.get_any_input_focused() || !win.get_draft_text().is_empty()));
+                    || (fg
+                        && (win.get_any_input_focused()
+                            || !win.get_draft_text().is_empty()
+                            || !win.get_sub_draft_text().is_empty()));
                 drop(st);
                 if force_now || !busy {
                     *restart_poll.lock().expect("restart lock") = None;
@@ -498,7 +504,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Block auto-tuck ONLY when pinned, dragging/resizing, or actively focused in foreground input!
-        let actively_typing = fg && (win.get_any_input_focused() || !win.get_draft_text().is_empty());
+        let actively_typing = fg
+            && (win.get_any_input_focused()
+                || !win.get_draft_text().is_empty()
+                || !win.get_sub_draft_text().is_empty());
         if st.pinned
             || st.startup_hold
             || st.drag.is_some()
@@ -686,7 +695,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Submit new todo
+    // Single-open accordion: toggle expanded parent group
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        app.on_toggle_expand(move |id| {
+            if let Some(win) = weak.upgrade() {
+                let cur = win.get_expanded_parent_id().to_string();
+                if cur == id.as_str() {
+                    win.set_expanded_parent_id(SharedString::new());
+                    win.set_sub_input_focused(false);
+                } else {
+                    win.set_expanded_parent_id(id);
+                }
+                win.set_sub_draft_text(SharedString::new());
+                win.set_auto_focus_sub_input(false);
+                refresh_ui(&win, &store, &dock, &comp);
+            }
+        });
+    }
+
+    // Hover '+' on a top-level task: expand it (collapsing any other) and focus its inline sub-todo input
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        app.on_start_add_sub(move |id| {
+            if let Some(win) = weak.upgrade() {
+                let cur = win.get_expanded_parent_id().to_string();
+                if cur != id.as_str() {
+                    win.set_sub_draft_text(SharedString::new());
+                }
+                win.set_expanded_parent_id(id);
+                win.set_auto_focus_sub_input(true);
+                refresh_ui(&win, &store, &dock, &comp);
+            }
+        });
+    }
+
+    // Submit new top-level todo
     {
         let weak = app.as_weak();
         let store = store.clone();
@@ -708,12 +758,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 created_at: now,
                 updated_at: now,
                 completed_at: None,
+                parent_id: None,
                 deleted: false,
             };
             store.upsert_todo(&item);
             store.push_outbox(&OutboxOp::Create { item });
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp);
+            }
+        });
+    }
+
+    // Submit new sub-todo under an expanded parent (stays expanded & keeps focus for rapid entry)
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_submit_sub(move |parent_id, raw| {
+            let pid = parent_id.trim().to_string();
+            if pid.is_empty() {
+                return;
+            }
+            let (priority, title) = parse_priority_prefix(raw.as_str());
+            if title.is_empty() {
+                return;
+            }
+            let now = now_ms();
+            let item = TodoItem {
+                id: new_id(),
+                title,
+                done: false,
+                priority,
+                sort_order: store.next_sort_order(),
+                created_at: now,
+                updated_at: now,
+                completed_at: None,
+                parent_id: Some(pid),
+                deleted: false,
+            };
+            store.upsert_todo(&item);
+            store.push_outbox(&OutboxOp::Create { item });
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            if let Some(win) = weak.upgrade() {
+                win.set_auto_focus_sub_input(true);
                 refresh_ui(&win, &store, &dock, &comp);
             }
         });
@@ -1332,24 +1422,109 @@ fn format_preview(title: &str) -> String {
 
 fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<String>) {
     let items = store.list_visible();
-    let mut active = Vec::new();
+
+    // Index parent titles & children counts across all non-deleted items
+    let mut parent_titles: HashMap<String, String> = HashMap::new();
+    let mut sub_counts: HashMap<String, (i32, i32)> = HashMap::new();
+    let mut active_children: HashMap<String, Vec<TodoItem>> = HashMap::new();
+    let mut top_active: Vec<TodoItem> = Vec::new();
     let mut completed_raw: Vec<TodoItem> = Vec::new();
 
+    for t in &items {
+        if t.parent_id.is_none() {
+            parent_titles.insert(t.id.clone(), format_preview(&t.title));
+        }
+    }
+
     for t in items {
-        if t.done {
+        if let Some(pid) = &t.parent_id {
+            let e = sub_counts.entry(pid.clone()).or_insert((0, 0));
+            e.1 += 1;
+            if t.done {
+                e.0 += 1;
+                completed_raw.push(t);
+            } else {
+                active_children.entry(pid.clone()).or_default().push(t);
+            }
+        } else if t.done {
             completed_raw.push(t);
         } else {
-            let is_comp = completing.contains(&t.id);
-            let preview = format_preview(&t.title);
+            top_active.push(t);
+        }
+    }
+
+    let expanded_id = app.get_expanded_parent_id().to_string();
+    let mut expanded_still_exists = false;
+    let mut active: Vec<UiTodo> = Vec::new();
+
+    for t in top_active {
+        let (sub_done, sub_total) = sub_counts.get(&t.id).copied().unwrap_or((0, 0));
+        let is_expanded = !expanded_id.is_empty() && expanded_id == t.id;
+        if is_expanded {
+            expanded_still_exists = true;
+        }
+        let is_comp = completing.contains(&t.id);
+        let preview = format_preview(&t.title);
+        let pid = t.id.clone();
+
+        active.push(UiTodo {
+            id: SharedString::from(&t.id),
+            parent_id: SharedString::new(),
+            title: SharedString::from(&t.title),
+            preview: SharedString::from(preview),
+            done: false,
+            completing: is_comp,
+            priority: t.priority as i32,
+            is_sub: false,
+            is_sub_input: false,
+            sub_done,
+            sub_total,
+            expanded: is_expanded,
+        });
+
+        if is_expanded {
+            if let Some(kids) = active_children.remove(&pid) {
+                for c in kids {
+                    let c_comp = completing.contains(&c.id);
+                    let c_preview = format_preview(&c.title);
+                    active.push(UiTodo {
+                        id: SharedString::from(&c.id),
+                        parent_id: SharedString::from(&pid),
+                        title: SharedString::from(&c.title),
+                        preview: SharedString::from(c_preview),
+                        done: false,
+                        completing: c_comp,
+                        priority: c.priority as i32,
+                        is_sub: true,
+                        is_sub_input: false,
+                        sub_done: 0,
+                        sub_total: 0,
+                        expanded: false,
+                    });
+                }
+            }
+            // Inline sub-todo input row right below expanded group's children
             active.push(UiTodo {
-                id: SharedString::from(t.id),
-                title: SharedString::from(t.title),
-                preview: SharedString::from(preview),
+                id: SharedString::from(format!("__sub_input_{pid}")),
+                parent_id: SharedString::from(&pid),
+                title: SharedString::new(),
+                preview: SharedString::new(),
                 done: false,
-                completing: is_comp,
-                priority: t.priority as i32,
+                completing: false,
+                priority: 0,
+                is_sub: true,
+                is_sub_input: true,
+                sub_done: 0,
+                sub_total: 0,
+                expanded: false,
             });
         }
+    }
+
+    if !expanded_id.is_empty() && !expanded_still_exists {
+        app.set_expanded_parent_id(SharedString::new());
+        app.set_sub_input_focused(false);
+        app.set_sub_draft_text(SharedString::new());
     }
 
     completed_raw.sort_by(|a, b| {
@@ -1372,11 +1547,20 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
             });
             last_date = d;
         }
+        let base_preview = format_preview(&t.title);
+        let display = match t
+            .parent_id
+            .as_ref()
+            .and_then(|pid| parent_titles.get(pid))
+        {
+            Some(pname) => format!("{pname} / {base_preview}"),
+            None => base_preview,
+        };
         completed_rows.push(UiCompletedRow {
             is_header: false,
             date_label: SharedString::new(),
             id: SharedString::from(&t.id),
-            preview: SharedString::from(format_preview(&t.title)),
+            preview: SharedString::from(display),
         });
     }
 

@@ -106,6 +106,7 @@ impl Database {
                 created_at   INTEGER NOT NULL,
                 updated_at   INTEGER NOT NULL,
                 completed_at INTEGER,
+                parent_id    TEXT,
                 deleted      INTEGER NOT NULL DEFAULT 0
             );
 
@@ -113,8 +114,13 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_todos_user_updated ON todos(user_id, updated_at);
             "#,
         )?;
-        // Safe migration for existing databases created before completed_at existed
+        // Safe idempotent migrations for existing databases
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
+        let _ = conn.execute("ALTER TABLE todos ADD COLUMN parent_id TEXT", []);
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_todos_parent ON todos(user_id, parent_id)",
+            [],
+        );
         Ok(())
     }
 
@@ -280,7 +286,7 @@ impl Database {
         if let Some(since_ts) = since {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
                 FROM todos
                 WHERE user_id = ?1 AND updated_at > ?2
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -293,7 +299,7 @@ impl Database {
         } else if include_deleted {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
                 FROM todos
                 WHERE user_id = ?1
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -306,7 +312,7 @@ impl Database {
         } else {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
                 FROM todos
                 WHERE user_id = ?1 AND deleted = 0
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -337,6 +343,9 @@ impl Database {
 
         let conn = self.conn.lock().expect("db lock poisoned");
 
+        // Enforce strict 1-level parent_id hierarchy (if target parent itself has a parent, flatten to top-level)
+        let resolved_parent = resolve_top_level_parent(&conn, user_id, req.parent_id.as_deref())?;
+
         // Idempotent upsert if same user already created this id (offline retry safe)
         if let Some(existing_owner) = conn
             .query_row(
@@ -352,10 +361,10 @@ impl Database {
             conn.execute(
                 r#"
                 UPDATE todos
-                SET title = ?1, priority = ?2, updated_at = ?3, deleted = 0
-                WHERE id = ?4 AND user_id = ?5
+                SET title = ?1, priority = ?2, updated_at = ?3, parent_id = ?4, deleted = 0
+                WHERE id = ?5 AND user_id = ?6
                 "#,
-                params![title, priority as i64, updated_at, id, user_id],
+                params![title, priority as i64, updated_at, resolved_parent, id, user_id],
             )?;
             return fetch_todo(&conn, user_id, &id);
         }
@@ -377,10 +386,10 @@ impl Database {
 
         conn.execute(
             r#"
-            INSERT INTO todos (id, user_id, title, done, priority, sort_order, created_at, updated_at, deleted)
-            VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, 0)
+            INSERT INTO todos (id, user_id, title, done, priority, sort_order, created_at, updated_at, parent_id, deleted)
+            VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, 0)
             "#,
-            params![id, user_id, title, priority as i64, sort_order, now, updated_at],
+            params![id, user_id, title, priority as i64, sort_order, now, updated_at, resolved_parent],
         )?;
 
         fetch_todo(&conn, user_id, &id)
@@ -433,11 +442,23 @@ impl Database {
             }
         };
 
+        let next_parent_id = match req.parent_id {
+            Some(explicit) => {
+                let resolved = resolve_top_level_parent(&conn, user_id, explicit.as_deref())?;
+                if resolved.as_deref() == Some(id) {
+                    None
+                } else {
+                    resolved
+                }
+            }
+            None => existing.parent_id,
+        };
+
         conn.execute(
             r#"
             UPDATE todos
-            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5, completed_at = ?6
-            WHERE id = ?7 AND user_id = ?8
+            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5, completed_at = ?6, parent_id = ?7
+            WHERE id = ?8 AND user_id = ?9
             "#,
             params![
                 next_title,
@@ -446,6 +467,7 @@ impl Database {
                 next_sort,
                 next_updated,
                 next_completed_at,
+                next_parent_id,
                 id,
                 user_id
             ],
@@ -454,7 +476,7 @@ impl Database {
         fetch_todo(&conn, user_id, id)
     }
 
-    pub fn delete_todo(&self, user_id: &str, id: &str) -> Result<i64, DbError> {
+    pub fn delete_todo(&self, user_id: &str, id: &str) -> Result<(i64, Vec<String>), DbError> {
         let conn = self.conn.lock().expect("db lock poisoned");
         let existing = fetch_todo(&conn, user_id, id)?;
         let updated_at = now_ms().max(existing.updated_at + 1);
@@ -462,14 +484,54 @@ impl Database {
             "UPDATE todos SET deleted = 1, updated_at = ?1 WHERE id = ?2 AND user_id = ?3",
             params![updated_at, id, user_id],
         )?;
-        Ok(updated_at)
+        // Also soft-delete direct children so no orphaned sub-todos remain
+        let mut child_ids = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM todos WHERE parent_id = ?1 AND user_id = ?2 AND deleted = 0",
+            )?;
+            let rows = stmt.query_map(params![id, user_id], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                child_ids.push(r?);
+            }
+        }
+        if !child_ids.is_empty() {
+            conn.execute(
+                "UPDATE todos SET deleted = 1, updated_at = MAX(updated_at + 1, ?1) WHERE parent_id = ?2 AND user_id = ?3 AND deleted = 0",
+                params![updated_at, id, user_id],
+            )?;
+        }
+        Ok((updated_at, child_ids))
+    }
+}
+
+fn resolve_top_level_parent(
+    conn: &Connection,
+    user_id: &str,
+    raw_parent: Option<&str>,
+) -> Result<Option<String>, DbError> {
+    let Some(pid) = raw_parent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let found: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, parent_id FROM todos WHERE id = ?1 AND user_id = ?2",
+            params![pid, user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        Some((_id, Some(grandparent))) if !grandparent.trim().is_empty() => Ok(Some(grandparent)),
+        Some((id, _)) => Ok(Some(id)),
+        // If parent hasn't synced yet (offline out-of-order create), preserve the id as-is
+        None => Ok(Some(pid.to_string())),
     }
 }
 
 fn fetch_todo(conn: &Connection, user_id: &str, id: &str) -> Result<TodoItem, DbError> {
     conn.query_row(
         r#"
-        SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
+        SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
         FROM todos
         WHERE id = ?1 AND user_id = ?2
         "#,
@@ -490,7 +552,8 @@ fn row_to_todo(r: &rusqlite::Row<'_>) -> rusqlite::Result<TodoItem> {
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
         completed_at: r.get(7)?,
-        deleted: r.get::<_, i64>(8)? != 0,
+        parent_id: r.get(8)?,
+        deleted: r.get::<_, i64>(9)? != 0,
     })
 }
 

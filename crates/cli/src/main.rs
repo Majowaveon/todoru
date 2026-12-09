@@ -56,6 +56,9 @@ enum Command {
         /// Explicit priority: 0 (normal), 1 (high), 2 (urgent)
         #[arg(short, long)]
         priority: Option<u8>,
+        /// Optional parent todo index (from `todoru list`) or UUID to add as a sub-todo
+        #[arg(short = 'P', long)]
+        parent: Option<String>,
     },
     /// Mark a todo as done (or undone with --undo)
     #[command(alias = "d")]
@@ -183,32 +186,101 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let cfg = load_cfg()?;
             let client = build_client(&cfg)?;
             let sync = fetch_todos(&client, &cfg).await?;
-            let visible: Vec<TodoItem> = sync
+            let all_non_deleted: Vec<TodoItem> = sync
                 .items
                 .into_iter()
-                .filter(|t| !t.deleted && (all || !t.done))
+                .filter(|t| !t.deleted)
                 .collect();
-            save_index_cache(&visible);
+
+            // Count children per parent (done, total) across all non-deleted items
+            let mut sub_counts: std::collections::HashMap<String, (usize, usize)> =
+                std::collections::HashMap::new();
+            let mut children_by_parent: std::collections::HashMap<String, Vec<TodoItem>> =
+                std::collections::HashMap::new();
+            let mut top_level: Vec<TodoItem> = Vec::new();
+            for item in &all_non_deleted {
+                if let Some(pid) = &item.parent_id {
+                    let e = sub_counts.entry(pid.clone()).or_insert((0, 0));
+                    e.1 += 1;
+                    if item.done {
+                        e.0 += 1;
+                    }
+                    if all || !item.done {
+                        children_by_parent
+                            .entry(pid.clone())
+                            .or_default()
+                            .push(item.clone());
+                    }
+                } else if all || !item.done {
+                    top_level.push(item.clone());
+                }
+            }
+
+            // Build ordered display list (parent immediately followed by its children)
+            let mut ordered: Vec<(bool, TodoItem)> = Vec::new();
+            for p in top_level {
+                let pid = p.id.clone();
+                ordered.push((false, p));
+                if let Some(kids) = children_by_parent.remove(&pid) {
+                    for k in kids {
+                        ordered.push((true, k));
+                    }
+                }
+            }
+            // Any remaining children whose parent is archived (shown when --all is used)
+            for (_, kids) in children_by_parent {
+                for k in kids {
+                    ordered.push((true, k));
+                }
+            }
+
+            let ordered_items: Vec<TodoItem> = ordered.iter().map(|(_, t)| t.clone()).collect();
+            save_index_cache(&ordered_items);
 
             if json {
-                println!("{}", serde_json::to_string_pretty(&visible)?);
-            } else if visible.is_empty() {
+                println!("{}", serde_json::to_string_pretty(&ordered_items)?);
+            } else if ordered.is_empty() {
                 println!("(empty)");
             } else {
-                for (i, item) in visible.iter().enumerate() {
+                for (i, (is_sub, item)) in ordered.iter().enumerate() {
                     let check = if item.done { "x" } else { " " };
                     let prio = match item.priority {
                         2 => "!! ",
                         1 => "!  ",
                         _ => "   ",
                     };
-                    println!("{:>2}. [{}] {}{}", i + 1, check, prio, item.title);
+                    let indent = if *is_sub { "   └─ " } else { "" };
+                    let progress = if !*is_sub {
+                        sub_counts
+                            .get(&item.id)
+                            .map(|(d, t)| format!(" [{d}/{t}]"))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "{:>2}. {}[{}] {}{}{}",
+                        i + 1,
+                        indent,
+                        check,
+                        prio,
+                        item.title,
+                        progress
+                    );
                 }
             }
         }
-        Command::Add { title, priority } => {
+        Command::Add {
+            title,
+            priority,
+            parent,
+        } => {
             let cfg = load_cfg()?;
             let client = build_client(&cfg)?;
+            let parent_id = match parent {
+                Some(p) => Some(resolve_target(&client, &cfg, &p).await?),
+                None => None,
+            };
             let raw = title.join(" ");
             let (parsed_prio, parsed_title) = parse_priority_prefix(&raw);
             let final_prio = priority.map(clamp_priority).unwrap_or(parsed_prio);
@@ -217,6 +289,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 title: parsed_title,
                 priority: final_prio,
                 sort_order: None,
+                parent_id,
                 updated_at: Some(now_ms()),
             };
             let item: TodoItem = send_json(
