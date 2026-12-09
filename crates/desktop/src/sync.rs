@@ -6,6 +6,12 @@ use std::time::Duration;
 use todoru_core::{ClientConfig, CreateTodoRequest, SseEvent, SyncResponse, TodoItem};
 use tokio::sync::mpsc;
 
+#[derive(Debug, Clone)]
+pub enum SyncStatus {
+    Synced,
+    Unsynced(String),
+}
+
 #[derive(Debug)]
 pub enum SyncCommand {
     FlushAndSync,
@@ -15,7 +21,7 @@ pub enum SyncCommand {
 pub fn spawn_sync_worker(
     store: LocalStore,
     initial_cfg: Option<ClientConfig>,
-    on_change: Arc<dyn Fn(bool) + Send + Sync>,
+    on_change: Arc<dyn Fn(SyncStatus) + Send + Sync>,
 ) -> mpsc::UnboundedSender<SyncCommand> {
     let (tx, mut rx) = mpsc::unbounded_channel::<SyncCommand>();
 
@@ -31,7 +37,7 @@ pub fn spawn_sync_worker(
 
             loop {
                 let Some(cfg) = cfg_opt.clone() else {
-                    on_change(true);
+                    on_change(SyncStatus::Unsynced("未配置 Token".into()));
                     match rx.recv().await {
                         Some(SyncCommand::ReloadConfig(new_cfg)) => {
                             cfg_opt = Some(new_cfg);
@@ -45,8 +51,8 @@ pub fn spawn_sync_worker(
 
                 let client = match build_client(&cfg) {
                     Ok(c) => c,
-                    Err(_) => {
-                        on_change(true);
+                    Err(e) => {
+                        on_change(SyncStatus::Unsynced(format!("CA证书/客户端错误: {e}")));
                         tokio::select! {
                             cmd = rx.recv() => match cmd {
                                 Some(SyncCommand::ReloadConfig(new_cfg)) => cfg_opt = Some(new_cfg),
@@ -60,11 +66,14 @@ pub fn spawn_sync_worker(
                 };
 
                 // 1. Flush outbox & delta sync
-                let ok = flush_outbox(&client, &cfg, &store).await
-                    && delta_sync(&client, &cfg, &store).await;
-                on_change(!ok);
+                let sync_res = async {
+                    flush_outbox(&client, &cfg, &store).await?;
+                    delta_sync(&client, &cfg, &store).await
+                }
+                .await;
 
-                if !ok {
+                if let Err(reason) = sync_res {
+                    on_change(SyncStatus::Unsynced(reason));
                     tokio::select! {
                         cmd = rx.recv() => match cmd {
                             Some(SyncCommand::ReloadConfig(new_cfg)) => {
@@ -82,6 +91,7 @@ pub fn spawn_sync_worker(
                 }
 
                 backoff_secs = 2;
+                on_change(SyncStatus::Synced);
 
                 // 2. Open SSE stream and concurrently handle outgoing local mutations
                 let sse_resp = client
@@ -90,18 +100,21 @@ pub fn spawn_sync_worker(
                     .send()
                     .await;
 
-                let Ok(resp) = sse_resp else {
-                    on_change(true);
-                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                    continue;
+                let resp = match sse_resp {
+                    Ok(r) if r.status().is_success() => r,
+                    Ok(r) => {
+                        on_change(SyncStatus::Unsynced(http_err_reason(r.status().as_u16())));
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        continue;
+                    }
+                    Err(e) => {
+                        on_change(SyncStatus::Unsynced(net_err_reason(&e)));
+                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        continue;
+                    }
                 };
-                if !resp.status().is_success() {
-                    on_change(true);
-                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                    continue;
-                }
 
-                on_change(false);
+                on_change(SyncStatus::Synced);
                 let mut stream = resp.bytes_stream();
                 let mut buf = String::new();
 
@@ -109,10 +122,12 @@ pub fn spawn_sync_worker(
                     tokio::select! {
                         cmd = rx.recv() => match cmd {
                             Some(SyncCommand::FlushAndSync) => {
-                                let ok = flush_outbox(&client, &cfg, &store).await;
-                                on_change(!ok);
-                                if !ok {
-                                    break;
+                                match flush_outbox(&client, &cfg, &store).await {
+                                    Ok(()) => on_change(SyncStatus::Synced),
+                                    Err(reason) => {
+                                        on_change(SyncStatus::Unsynced(reason));
+                                        break;
+                                    }
                                 }
                             }
                             Some(SyncCommand::ReloadConfig(new_cfg)) => {
@@ -129,13 +144,12 @@ pub fn spawn_sync_worker(
                                         let frame = buf[..pos].to_string();
                                         buf.drain(..pos + 2);
                                         if handle_sse_frame(&frame, &store) {
-                                            on_change(false);
+                                            on_change(SyncStatus::Synced);
                                         }
                                     }
                                 }
                                 Some(Err(_)) | None => {
-                                    // SSE disconnected -> reconnect + delta resync
-                                    on_change(true);
+                                    on_change(SyncStatus::Unsynced("连接断开，正在重连".into()));
                                     break;
                                 }
                             }
@@ -149,24 +163,46 @@ pub fn spawn_sync_worker(
     tx
 }
 
-fn build_client(cfg: &ClientConfig) -> Result<Client, Box<dyn std::error::Error>> {
+fn build_client(cfg: &ClientConfig) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .user_agent("todoru-desktop/0.1")
+        .user_agent(format!("todoru-desktop/{}", todoru_core::BUILD_VERSION))
         .connect_timeout(Duration::from_secs(8));
     if let Some(ca_path) = &cfg.ca_cert {
         if !ca_path.trim().is_empty() {
-            let pem = std::fs::read(ca_path.trim())?;
-            let cert = Certificate::from_pem(&pem)?;
+            let pem = std::fs::read(ca_path.trim()).map_err(|_| "找不到 CA 证书文件".to_string())?;
+            let cert = Certificate::from_pem(&pem).map_err(|_| "CA 证书格式无效".to_string())?;
             builder = builder.add_root_certificate(cert);
         }
     }
-    Ok(builder.build()?)
+    builder.build().map_err(|e| e.to_string())
 }
 
-async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> bool {
+fn http_err_reason(code: u16) -> String {
+    match code {
+        401 | 403 => format!("Token 无效或已失效 (HTTP {code})"),
+        404 => "服务器路径错误 (HTTP 404)".into(),
+        500..=599 => format!("服务端异常 (HTTP {code})"),
+        _ => format!("请求失败 (HTTP {code})"),
+    }
+}
+
+fn net_err_reason(e: &reqwest::Error) -> String {
+    let s = e.to_string().to_lowercase();
+    if s.contains("certificate") || s.contains("tls") || s.contains("ssl") || s.contains("unknownissuer") {
+        "TLS 证书校验失败（请检查 CA 证书路径）".into()
+    } else if e.is_timeout() {
+        "连接超时".into()
+    } else if e.is_connect() {
+        "无法连接服务器（请检查网络/地址）".into()
+    } else {
+        "网络请求失败".into()
+    }
+}
+
+async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> Result<(), String> {
     let entries = store.peek_outbox();
     for entry in entries {
-        let ok = match entry.op {
+        match entry.op {
             OutboxOp::Create { item } => {
                 let req = CreateTodoRequest {
                     id: Some(item.id.clone()),
@@ -175,78 +211,84 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
                     sort_order: Some(item.sort_order),
                     updated_at: Some(item.updated_at),
                 };
-                match client
+                let resp = client
                     .post(format!("{}/api/todos", cfg.server_url))
                     .bearer_auth(&cfg.token)
                     .json(&req)
                     .send()
                     .await
-                {
-                    Ok(r) if r.status().is_success() => {
-                        if let Ok(saved) = r.json::<TodoItem>().await {
-                            store.upsert_todo(&saved);
-                        }
-                        true
-                    }
-                    Ok(r) if r.status().as_u16() == 400 => true, // drop permanently invalid op
-                    _ => false,
-                }
-            }
-            OutboxOp::Update { id, req } => match client
-                .patch(format!("{}/api/todos/{id}", cfg.server_url))
-                .bearer_auth(&cfg.token)
-                .json(&req)
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() => {
-                    if let Ok(saved) = r.json::<TodoItem>().await {
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() {
+                    if let Ok(saved) = resp.json::<TodoItem>().await {
                         store.upsert_todo(&saved);
                     }
-                    true
+                    store.pop_outbox(entry.seq);
+                } else if resp.status().as_u16() == 400 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
                 }
-                Ok(r) if r.status().as_u16() == 404 => true,
-                _ => false,
-            },
-            OutboxOp::Delete { id } => match client
-                .delete(format!("{}/api/todos/{id}", cfg.server_url))
-                .bearer_auth(&cfg.token)
-                .send()
-                .await
-            {
-                Ok(r) if r.status().is_success() || r.status().as_u16() == 404 => true,
-                _ => false,
-            },
-        };
-
-        if ok {
-            store.pop_outbox(entry.seq);
-        } else {
-            return false;
+            }
+            OutboxOp::Update { id, req } => {
+                let resp = client
+                    .patch(format!("{}/api/todos/{id}", cfg.server_url))
+                    .bearer_auth(&cfg.token)
+                    .json(&req)
+                    .send()
+                    .await
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() {
+                    if let Ok(saved) = resp.json::<TodoItem>().await {
+                        store.upsert_todo(&saved);
+                    }
+                    store.pop_outbox(entry.seq);
+                } else if resp.status().as_u16() == 404 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
+                }
+            }
+            OutboxOp::Delete { id } => {
+                let resp = client
+                    .delete(format!("{}/api/todos/{id}", cfg.server_url))
+                    .bearer_auth(&cfg.token)
+                    .send()
+                    .await
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() || resp.status().as_u16() == 404 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
+                }
+            }
         }
     }
-    true
+    Ok(())
 }
 
-async fn delta_sync(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> bool {
+async fn delta_sync(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> Result<(), String> {
     let url = match store.last_sync_ms() {
         Some(since) => format!("{}/api/todos?since={since}&include_deleted=true", cfg.server_url),
         None => format!("{}/api/todos", cfg.server_url),
     };
-    let Ok(resp) = client.get(url).bearer_auth(&cfg.token).send().await else {
-        return false;
-    };
+    let resp = client
+        .get(url)
+        .bearer_auth(&cfg.token)
+        .send()
+        .await
+        .map_err(|e| net_err_reason(&e))?;
     if !resp.status().is_success() {
-        return false;
+        return Err(http_err_reason(resp.status().as_u16()));
     }
-    let Ok(sync) = resp.json::<SyncResponse>().await else {
-        return false;
-    };
+    let sync = resp
+        .json::<SyncResponse>()
+        .await
+        .map_err(|_| "服务器返回数据格式异常".to_string())?;
     for item in sync.items {
         store.upsert_todo(&item);
     }
     store.set_last_sync_ms(sync.server_time);
-    true
+    Ok(())
 }
 
 fn handle_sse_frame(frame: &str, store: &LocalStore) -> bool {

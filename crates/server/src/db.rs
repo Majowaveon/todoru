@@ -97,21 +97,24 @@ impl Database {
             );
 
             CREATE TABLE IF NOT EXISTS todos (
-                id          TEXT PRIMARY KEY,
-                user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                title       TEXT NOT NULL,
-                done        INTEGER NOT NULL DEFAULT 0,
-                priority    INTEGER NOT NULL DEFAULT 0,
-                sort_order  REAL NOT NULL DEFAULT 0,
-                created_at  INTEGER NOT NULL,
-                updated_at  INTEGER NOT NULL,
-                deleted     INTEGER NOT NULL DEFAULT 0
+                id           TEXT PRIMARY KEY,
+                user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title        TEXT NOT NULL,
+                done         INTEGER NOT NULL DEFAULT 0,
+                priority     INTEGER NOT NULL DEFAULT 0,
+                sort_order   REAL NOT NULL DEFAULT 0,
+                created_at   INTEGER NOT NULL,
+                updated_at   INTEGER NOT NULL,
+                completed_at INTEGER,
+                deleted      INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);
             CREATE INDEX IF NOT EXISTS idx_todos_user_updated ON todos(user_id, updated_at);
             "#,
         )?;
+        // Safe migration for existing databases created before completed_at existed
+        let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
         Ok(())
     }
 
@@ -277,7 +280,7 @@ impl Database {
         if let Some(since_ts) = since {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
                 FROM todos
                 WHERE user_id = ?1 AND updated_at > ?2
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -290,7 +293,7 @@ impl Database {
         } else if include_deleted {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
                 FROM todos
                 WHERE user_id = ?1
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -303,7 +306,7 @@ impl Database {
         } else {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+                SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
                 FROM todos
                 WHERE user_id = ?1 AND deleted = 0
                 ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -417,12 +420,24 @@ impl Database {
             .unwrap_or(existing.priority);
         let next_sort = req.sort_order.unwrap_or(existing.sort_order);
         let next_updated = incoming_ts.max(now).max(existing.updated_at + 1);
+        let next_completed_at = match req.completed_at {
+            Some(explicit) => explicit,
+            None => {
+                if next_done && !existing.done {
+                    Some(next_updated)
+                } else if !next_done {
+                    None
+                } else {
+                    existing.completed_at.or(Some(existing.updated_at))
+                }
+            }
+        };
 
         conn.execute(
             r#"
             UPDATE todos
-            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5
-            WHERE id = ?6 AND user_id = ?7
+            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5, completed_at = ?6
+            WHERE id = ?7 AND user_id = ?8
             "#,
             params![
                 next_title,
@@ -430,6 +445,7 @@ impl Database {
                 next_priority as i64,
                 next_sort,
                 next_updated,
+                next_completed_at,
                 id,
                 user_id
             ],
@@ -453,7 +469,7 @@ impl Database {
 fn fetch_todo(conn: &Connection, user_id: &str, id: &str) -> Result<TodoItem, DbError> {
     conn.query_row(
         r#"
-        SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+        SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
         FROM todos
         WHERE id = ?1 AND user_id = ?2
         "#,
@@ -473,7 +489,8 @@ fn row_to_todo(r: &rusqlite::Row<'_>) -> rusqlite::Result<TodoItem> {
         sort_order: r.get(4)?,
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
-        deleted: r.get::<_, i64>(7)? != 0,
+        completed_at: r.get(7)?,
+        deleted: r.get::<_, i64>(8)? != 0,
     })
 }
 

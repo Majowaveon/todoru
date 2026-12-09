@@ -12,7 +12,7 @@ use todoru_core::ConnectionUri;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "todoru-server", version, about = "Ultra-lightweight todoru sync server")]
+#[command(name = "todoru-server", version = todoru_core::BUILD_VERSION, about = "Ultra-lightweight todoru sync server")]
 struct Cli {
     /// Path to SQLite database file
     #[arg(long, env = "TODORU_DB", default_value = "todoru.db", global = true)]

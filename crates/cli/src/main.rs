@@ -8,7 +8,7 @@ use todoru_core::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "todoru", version, about = "Minimalist multi-device todo CLI (AI & human friendly)")]
+#[command(name = "todoru", version = todoru_core::BUILD_VERSION, about = "Minimalist multi-device todo CLI (AI & human friendly)")]
 struct Cli {
     /// Emit machine-readable JSON output
     #[arg(long, global = true)]

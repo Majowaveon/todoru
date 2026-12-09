@@ -20,13 +20,30 @@ impl Default for WorkArea {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::WorkArea;
-    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT, RECT};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+        RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST,
         SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WS_EX_APPWINDOW,
         WS_EX_TOOLWINDOW,
     };
+
+    const CF_UNICODETEXT: u32 = 13;
+    const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_VALUE: &str = "todoru";
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
 
     pub fn get_work_area() -> WorkArea {
         let mut rect = RECT {
@@ -66,9 +83,9 @@ mod imp {
 
     /// Hide window from Windows taskbar & Alt+Tab while keeping it topmost.
     pub fn apply_tool_window_style(title: &str) {
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide = to_wide(title);
         unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+            let hwnd = FindWindowW(ptr::null(), wide.as_ptr());
             if hwnd.is_null() {
                 return;
             }
@@ -87,20 +104,97 @@ mod imp {
         }
     }
 
-    pub fn copy_text_to_clipboard(text: &str) {
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Set-Clipboard -Value $input"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(text.as_bytes());
+    /// Native Win32 clipboard copy (instant, zero console flash).
+    pub fn copy_text_to_clipboard(text: &str) -> bool {
+        let wide = to_wide(text);
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if hmem.is_null() {
+                CloseClipboard();
+                return false;
+            }
+            let dst = GlobalLock(hmem) as *mut u16;
+            if dst.is_null() {
+                CloseClipboard();
+                return false;
+            }
+            ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(hmem);
+            let ok = !SetClipboardData(CF_UNICODETEXT, hmem).is_null();
+            CloseClipboard();
+            ok
+        }
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        let key_w = to_wide(RUN_KEY);
+        let val_w = to_wide(RUN_VALUE);
+        unsafe {
+            let mut hkey: HKEY = ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_READ, &mut hkey)
+                != ERROR_SUCCESS
+            {
+                return false;
+            }
+            let mut data_type: u32 = 0;
+            let mut data_len: u32 = 0;
+            let res = RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                ptr::null_mut(),
+                &mut data_type,
+                ptr::null_mut(),
+                &mut data_len,
+            );
+            RegCloseKey(hkey);
+            res == ERROR_SUCCESS && data_len > 2
+        }
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> bool {
+        let key_w = to_wide(RUN_KEY);
+        let val_w = to_wide(RUN_VALUE);
+        unsafe {
+            let mut hkey: HKEY = ptr::null_mut();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                key_w.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            ) != ERROR_SUCCESS
+            {
+                return false;
+            }
+            let ok = if enabled {
+                match std::env::current_exe() {
+                    Ok(exe) => {
+                        let cmd = format!("\"{}\"", exe.display());
+                        let cmd_w = to_wide(&cmd);
+                        let byte_len = (cmd_w.len() * std::mem::size_of::<u16>()) as u32;
+                        RegSetValueExW(
+                            hkey,
+                            val_w.as_ptr(),
+                            0,
+                            REG_SZ,
+                            cmd_w.as_ptr().cast(),
+                            byte_len,
+                        ) == ERROR_SUCCESS
+                    }
+                    Err(_) => false,
                 }
-                child.wait()
-            });
+            } else {
+                let res = RegDeleteValueW(hkey, val_w.as_ptr());
+                res == ERROR_SUCCESS || res == 2 // ERROR_FILE_NOT_FOUND
+            };
+            RegCloseKey(hkey);
+            ok
+        }
     }
 }
 
@@ -118,7 +212,20 @@ mod imp {
 
     pub fn apply_tool_window_style(_title: &str) {}
 
-    pub fn copy_text_to_clipboard(_text: &str) {}
+    pub fn copy_text_to_clipboard(_text: &str) -> bool {
+        false
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        false
+    }
+
+    pub fn set_autostart_enabled(_enabled: bool) -> bool {
+        false
+    }
 }
 
-pub use imp::{apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos, get_work_area};
+pub use imp::{
+    apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos, get_work_area,
+    is_autostart_enabled, set_autostart_enabled,
+};

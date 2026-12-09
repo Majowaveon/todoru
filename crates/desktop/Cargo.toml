@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 todoru-core = { path = "../core" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
@@ -24,6 +25,9 @@ global-hotkey = "0.6"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

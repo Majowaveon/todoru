@@ -11,8 +11,8 @@ android {
         applicationId = "io.todoru.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (project.findProperty("buildCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("buildVersion") as String?) ?: "dev"
     }
 
     buildTypes {

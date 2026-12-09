@@ -36,14 +36,15 @@ impl LocalStore {
             PRAGMA busy_timeout = 3000;
 
             CREATE TABLE IF NOT EXISTS todos (
-                id          TEXT PRIMARY KEY,
-                title       TEXT NOT NULL,
-                done        INTEGER NOT NULL DEFAULT 0,
-                priority    INTEGER NOT NULL DEFAULT 0,
-                sort_order  REAL NOT NULL DEFAULT 0,
-                created_at  INTEGER NOT NULL,
-                updated_at  INTEGER NOT NULL,
-                deleted     INTEGER NOT NULL DEFAULT 0
+                id           TEXT PRIMARY KEY,
+                title        TEXT NOT NULL,
+                done         INTEGER NOT NULL DEFAULT 0,
+                priority     INTEGER NOT NULL DEFAULT 0,
+                sort_order   REAL NOT NULL DEFAULT 0,
+                created_at   INTEGER NOT NULL,
+                updated_at   INTEGER NOT NULL,
+                completed_at INTEGER,
+                deleted      INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS outbox (
@@ -57,6 +58,7 @@ impl LocalStore {
             );
             "#,
         )?;
+        let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -66,7 +68,7 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = match conn.prepare(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
             FROM todos
             WHERE deleted = 0
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -84,7 +86,8 @@ impl LocalStore {
                 sort_order: r.get(4)?,
                 created_at: r.get(5)?,
                 updated_at: r.get(6)?,
-                deleted: r.get::<_, i64>(7)? != 0,
+                completed_at: r.get(7)?,
+                deleted: r.get::<_, i64>(8)? != 0,
             })
         });
         match rows {
@@ -97,7 +100,7 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         conn.query_row(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
             FROM todos WHERE id = ?1
             "#,
             params![id],
@@ -110,7 +113,8 @@ impl LocalStore {
                     sort_order: r.get(4)?,
                     created_at: r.get(5)?,
                     updated_at: r.get(6)?,
-                    deleted: r.get::<_, i64>(7)? != 0,
+                    completed_at: r.get(7)?,
+                    deleted: r.get::<_, i64>(8)? != 0,
                 })
             },
         )
@@ -137,14 +141,15 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute(
             r#"
-            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, deleted)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 done = excluded.done,
                 priority = excluded.priority,
                 sort_order = excluded.sort_order,
                 updated_at = excluded.updated_at,
+                completed_at = excluded.completed_at,
                 deleted = excluded.deleted
             WHERE excluded.updated_at >= todos.updated_at
             "#,
@@ -156,6 +161,7 @@ impl LocalStore {
                 item.sort_order,
                 item.created_at,
                 item.updated_at,
+                item.completed_at,
                 if item.deleted { 1 } else { 0 },
             ],
         );

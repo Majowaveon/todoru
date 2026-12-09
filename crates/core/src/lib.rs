@@ -8,6 +8,8 @@ pub const PRIORITY_NORMAL: u8 = 0;
 pub const PRIORITY_HIGH: u8 = 1;
 pub const PRIORITY_URGENT: u8 = 2;
 
+pub const BUILD_VERSION: &str = env!("TODORU_VERSION");
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoItem {
     pub id: String,
@@ -17,6 +19,8 @@ pub struct TodoItem {
     pub sort_order: f64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
     #[serde(default)]
     pub deleted: bool,
 }
@@ -44,6 +48,8 @@ pub struct UpdateTodoRequest {
     pub priority: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<Option<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }
