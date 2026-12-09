@@ -105,12 +105,17 @@ class FloatingEdgeService : Service() {
 
     private fun showPill() {
         if (pillView != null) return
-        val v = View(this).apply {
+        val v = TextView(this).apply {
             setBackgroundResource(R.drawable.bg_edge_pill)
+            text = "‹"
+            textSize = 18f
+            setTextColor(Color.parseColor("#CCD8DEE9"))
+            gravity = Gravity.CENTER
+            setPadding(dp(3), 0, 0, dp(2))
         }
         val params = WindowManager.LayoutParams(
-            dp(10),
-            dp(80),
+            dp(24),
+            dp(52),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT

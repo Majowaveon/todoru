@@ -93,29 +93,60 @@ export component AppWindow inherits Window {
             reject
         }
 
-        // ==================== TUCKED EDGE CAPSULE (8px wide, unified cool silver) ====================
+        // ==================== TUCKED EDGE SEMI-CIRCLE TAB (visible on both light & dark screens) ====================
         Rectangle {
             visible: root.tucked;
             width: 100%;
             height: 100%;
             background: transparent;
 
+            // Clipped half-circle flush against the screen edge
             Rectangle {
-                x: root.dock-right ? (parent.width - self.width) : 0px;
+                x: 0px;
                 y: (parent.height - self.height) / 2;
-                width: capsule-touch.has-hover ? 10px : 8px;
-                height: 84px;
-                border-radius: 4px;
-                background: capsule-touch.has-hover ? #E6E8ECD9 : #B8C2D088;
-                border-width: 1px;
-                border-color: #FFFFFF2A;
-                animate width { duration: 100ms; }
-                animate background { duration: 120ms; }
+                width: parent.width;
+                height: 56px;
+                clip: true;
+                background: transparent;
+
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    y: 2px;
+                    x: root.dock-right
+                        ? (capsule-touch.has-hover ? 0px : 3px)
+                        : (capsule-touch.has-hover ? -26px : -29px);
+                    border-radius: 26px;
+                    background: capsule-touch.has-hover ? #282E3AF2 : #1C2028E6;
+                    border-width: 1.5px;
+                    border-color: capsule-touch.has-hover ? #E6E8ECCC : #D8DEE977;
+                    animate x { duration: 100ms; }
+                    animate background { duration: 120ms; }
+                    animate border-color { duration: 120ms; }
+                }
+
+                // Subtle inward chevron inside the semi-circle tab
+                Path {
+                    width: 6px;
+                    height: 10px;
+                    y: 23px;
+                    x: root.dock-right
+                        ? (capsule-touch.has-hover ? 9px : 11px)
+                        : (capsule-touch.has-hover ? 11px : 9px);
+                    viewbox-width: 6;
+                    viewbox-height: 10;
+                    stroke: capsule-touch.has-hover ? #FFFFFF : #D8DEE9B8;
+                    stroke-width: 1.6px;
+                    fill: transparent;
+                    commands: root.dock-right ? "M 4.6 1 L 1.2 5 L 4.6 9" : "M 1.4 1 L 4.8 5 L 1.4 9";
+                    animate x { duration: 100ms; }
+                }
             }
 
             capsule-touch := TouchArea {
                 width: 100%;
                 height: 100%;
+                mouse-cursor: pointer;
                 clicked => { root.capsule-clicked(); }
             }
         }

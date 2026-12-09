@@ -33,8 +33,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEv
 
 slint::include_modules!();
 
-const TUCKED_W: f32 = 14.0;
-const TUCKED_H: f32 = 96.0;
+const TUCKED_W: f32 = 26.0;
+const TUCKED_H: f32 = 64.0;
 const DEFAULT_W: f32 = 288.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 640.0;
