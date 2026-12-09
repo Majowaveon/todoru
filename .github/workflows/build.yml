@@ -98,7 +98,13 @@ jobs:
             if (Test-Path $fallback) { $makensis = $fallback }
           }
           if (-not $makensis) {
-            throw "makensis.exe not found on runner"
+            choco install nsis -y --no-progress
+            $fallback = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $fallback) { $makensis = $fallback }
+            else { $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source }
+          }
+          if (-not $makensis) {
+            throw "makensis.exe not found on runner after choco install"
           }
           $outInstaller = Join-Path (Get-Location) "dist\installer\todoru-setup-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
           & $makensis `
