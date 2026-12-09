@@ -1,0 +1,54 @@
+# Product & UX Design Spec
+
+## 1. Visual Language (Zero-Chrome + Dark Translucent)
+
+- **Palette**: Dark translucent charcoal card (`#14161AE0`), hairline border (`#FFFFFF1C`), soft light text (`#E6E8EC`), completed/muted text (`#E6E8EC55`).
+- **Typography**: Unified `13px` body font across active and completed items (`Microsoft YaHei UI` on Windows). Never shrink completed item text size.
+- **Priority Indicator**: `4px × 20px` left color bar — Normal (`transparent`), High (`#F5A623`), Urgent (`#F25F5C`). Click bar to cycle `0 → 1 → 2`, or prefix new input with `!` / `!!`.
+- **Icons**: Consistent minimalist vector stroke/fill style across Pin (thumbtack), Gear (6-tooth cogwheel), Checkmark, Trash-can (delete, strictly right-aligned), and Chevron (`▾`/`▴`).
+
+## 2. Desktop Window Behavior (`todoru-desktop`)
+
+### Tucked State (Semi-Circular Floating Tab)
+- When snapped to an **outer** screen edge and auto-tucked, collapses into a `26×64` logical window showing a dark translucent semi-circle (`#1C2028E6`) with a bright rim (`#D8DEE977`) and inward chevron (`‹` / `›`), clearly visible against both light and dark wallpapers.
+- Hovering the edge tab for `120ms` smoothly expands the card.
+
+### Free-Floating vs. Magnetic Outer-Edge Snap
+- The entire top bar (`24px`, excluding right Pin & Gear buttons) is freely draggable anywhere across single or multiple monitors.
+- **Magnetic snap (`42px` threshold)** applies **only to outer desktop boundaries** — shared inner borders between dual monitors have zero resistance so the window glides freely between screens.
+- Edge & corner handles (`5px` left/right/bottom, `8px` bottom corners) resize width (`220–640px`) and height (`120px–88%` screen height).
+
+### Auto-Tuck Rules
+- **Free-floating (`edge == None`)**: Never auto-tucks.
+- **Snapped to an outer edge (`edge == Left | Right`)**:
+  - Auto-tucks `350ms` after cursor leaves the window (including while Settings is open!).
+  - **Blocks auto-tuck only when**: Pinned (`📌`), dragging/resizing, or the OS window is in the foreground **and** an input is actively focused (quick-add, inline todo edit, or token input) or draft text is non-empty.
+  - Clicking any other OS window immediately commits active inline edits and releases focus so auto-tuck resumes.
+
+### Task Interactions
+- **Complete**: Click left circle `○` → **instant archive** (0 delay) into completed history grouped by local completion date (`MM-dd`), newest first.
+- **Delete**: Hover row → click right-aligned trash-can icon.
+- **Multiline Todos**:
+  - Both quick-add and inline edit support `Shift + Enter` for newline and `Enter` to submit.
+  - Multiline items display only the first line followed by `···` when collapsed.
+  - **Single-click** any active task text to expand and edit inline in-place (zero vertical baseline shift); clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
+- **Completed Section**: Downward chevron `▾` divider sits **above** the bottom input box so the input stays anchored at the bottom. Auto-height caps at **50% screen height** with smooth internal scrolling.
+- **Global Hotkey**: `Alt + Space` expands and focuses quick-add from anywhere; `Esc` tucks back.
+
+### System Tray & Settings
+- **Tray Menu**: `状态：已同步 / 未同步` (clicking opens Settings with error detail), `Pin` (checkable), `Settings`, `Exit`.
+- **Settings Panel** (reachable from Gear icon or Tray):
+  1. Sync status banner (`已同步` / `未同步 · <reason>`).
+  2. Import Token (`todoru://https://host#token`) + checkbox **`导入时清空当前待办`** (checked by default; unchecking merges local todos into the imported account).
+  3. Export Token (instant native clipboard copy with `已复制 ✓` feedback).
+  4. Launch at Startup toggle (`HKCU\...\Run`).
+
+## 3. Android Dual-Mode UX (`android/`)
+
+- **Zero-Config Onboarding**: Automatically bootstraps a personal token from the built-in server URL on first launch; Settings supports Export Token and Import Token (with clear/merge option).
+- **Mode 1 — Home Screen Widget (Default, 0 Background RAM/Battery)**:
+  - Dark translucent scrollable checklist on home screen; tap any row to toggle done immediately; tap `+` for a floating single-line quick-add dialog; tap `⟳` to sync; tap empty area to open app.
+  - One-tap **「添加桌面小组件」** button inside Settings (`requestPinAppWidget`).
+- **Mode 2 — Optional Global Floating Edge Tab**:
+  - Toggleable in Settings (**「侧边悬浮：开/关」**, off by default).
+  - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark semi-circular pull-tab (`‹`) on the right screen edge over any app; tap to expand, tap outside to collapse.

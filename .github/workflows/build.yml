@@ -3,8 +3,15 @@ name: Build & Release todoru
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".gitignore"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   workflow_dispatch:
 
 jobs:
@@ -20,12 +27,16 @@ jobs:
           fetch-depth: 0
       - id: ver
         run: |
+          git fetch --tags --force
           TODAY=$(TZ=Asia/Shanghai date +%y%m%d)
-          DAY_START=$(TZ=Asia/Shanghai date +%Y-%m-%d)
-          COUNT=$(git rev-list --count --since="${DAY_START} 00:00:00 +0800" HEAD)
-          if [ "$COUNT" -lt 1 ]; then COUNT=1; fi
-          VER="${TODAY}-${COUNT}"
-          CODE=$(printf "%s%02d" "$TODAY" "$COUNT")
+          MAX_ID=$(git tag -l "v${TODAY}-*" | sed -E "s/^v${TODAY}-//" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)
+          if [ -z "$MAX_ID" ]; then
+            NEXT_ID=1
+          else
+            NEXT_ID=$((MAX_ID + 1))
+          fi
+          VER="${TODAY}-${NEXT_ID}"
+          CODE=$(printf "%s%02d" "$TODAY" "$NEXT_ID")
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "code=${CODE}" >> "$GITHUB_OUTPUT"
           echo "Computed build version: ${VER} (versionCode=${CODE})"
