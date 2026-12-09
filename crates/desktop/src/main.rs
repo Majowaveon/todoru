@@ -3,6 +3,7 @@
 mod platform;
 mod store;
 mod sync;
+mod updater;
 
 use crate::platform::{
     WorkArea, acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard,
@@ -12,6 +13,10 @@ use crate::platform::{
 };
 use crate::store::{LocalStore, OutboxOp};
 use crate::sync::{SyncCommand, SyncStatus, spawn_sync_worker};
+use crate::updater::{
+    UpdateCommand, UpdateEvent, apply_in_place_and_restart, cleanup_old_binary,
+    spawn_update_worker,
+};
 use chrono::{Local, TimeZone};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
@@ -34,14 +39,18 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEv
 slint::include_modules!();
 
 const TUCKED_W: f32 = 26.0;
-const TUCKED_H: f32 = 64.0;
+const TUCKED_H: f32 = 96.0;
 const DEFAULT_W: f32 = 288.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 640.0;
 const MIN_H: f32 = 120.0;
-/// Generous magnetic snap range on OUTER monitor edges only (never traps between dual monitors).
-const SNAP_THRESHOLD_LOGICAL: f32 = 42.0;
-const HOVER_OPEN_MS: u64 = 120;
+/// Outer monitor edge snap range (logical px).
+const OUTER_SNAP_LOGICAL: f32 = 42.0;
+/// Shared dual-monitor middle seam snap range (before seam) & break-through distance (past seam).
+const INNER_SNAP_LOGICAL: f32 = 26.0;
+const INNER_BREAKTHROUGH_LOGICAL: f32 = 36.0;
+const OUTER_HOVER_OPEN_MS: u64 = 120;
+const INNER_HOVER_OPEN_MS: u64 = 220;
 const LEAVE_CLOSE_MS: u64 = 350;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,10 +110,11 @@ struct DockState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Prevent accidental duplicate instances
-    if !acquire_single_instance() {
+    let post_update = std::env::args().any(|a| a == "--post-update");
+    if !acquire_single_instance(post_update) {
         return Ok(());
     }
+    cleanup_old_binary();
 
     let store = LocalStore::open_default()?;
     let cfg = ClientConfig::load().ok().flatten();
@@ -175,11 +185,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let completing_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
 
+    let saved_auto_update = store
+        .get_meta("auto_update")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    let saved_update_proxy = store
+        .get_meta("update_proxy")
+        .unwrap_or_else(|| "127.0.0.1:7890".to_string());
+
     app.set_dock_right(saved_edge != DockEdge::Left);
     app.set_pinned(saved_pinned);
     app.set_settings_open(needs_setup);
     app.set_tucked(false);
     app.set_autostart(is_autostart_enabled());
+    app.set_auto_update(saved_auto_update);
+    app.set_update_proxy(SharedString::from(&saved_update_proxy));
     app.set_build_version(SharedString::from(BUILD_VERSION));
 
     // ==================== SYSTEM TRAY (状态 / Pin / Settings / Exit) ====================
@@ -252,6 +272,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    // ==================== BACKGROUND AUTO-UPDATE WORKER ====================
+    let pending_restart: Arc<Mutex<Option<(std::path::PathBuf, bool)>>> = Arc::new(Mutex::new(None));
+    let weak_for_upd = app.as_weak();
+    let restart_for_upd = pending_restart.clone();
+    let update_tx = spawn_update_worker(
+        saved_auto_update,
+        saved_update_proxy,
+        Arc::new(move |ev| {
+            let weak = weak_for_upd.clone();
+            let restart_c = restart_for_upd.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = weak.upgrade() else {
+                    return;
+                };
+                match ev {
+                    UpdateEvent::Checking => {
+                        win.set_update_status(SharedString::from("检查中..."));
+                        win.set_update_available(false);
+                    }
+                    UpdateEvent::UpToDate => {
+                        win.set_update_status(SharedString::from("已是最新"));
+                        win.set_update_available(false);
+                    }
+                    UpdateEvent::Available(info) => {
+                        win.set_update_status(SharedString::from(format!("更新至 {}", info.version)));
+                        win.set_update_available(true);
+                    }
+                    UpdateEvent::Downloading(ver) => {
+                        win.set_update_status(SharedString::from(format!("下载 {ver}...")));
+                        win.set_update_available(false);
+                    }
+                    UpdateEvent::ReadyToRestart { path, version } => {
+                        win.set_update_status(SharedString::from(format!("准备升级 {version}")));
+                        win.set_update_available(true);
+                        *restart_c.lock().expect("restart lock") = Some((path, false));
+                    }
+                    UpdateEvent::Error(msg) => {
+                        win.set_update_status(SharedString::from(msg));
+                        win.set_update_available(false);
+                    }
+                }
+            });
+        }),
+    );
+
     // Re-apply geometry AFTER window creation when real HiDPI scale_factor() is available!
     // This completely fixes the "half off-screen on launch" HiDPI bug.
     let weak_init = app.as_weak();
@@ -270,6 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store_poll = store.clone();
     let comp_poll = completing_ids.clone();
     let sync_poll = sync_tx.clone();
+    let restart_poll = pending_restart.clone();
     let status_tray_poll = mi_status_rc;
     let last_tray_synced = Rc::new(RefCell::new(None::<bool>));
     let last_scale = Rc::new(RefCell::new(app.window().scale_factor()));
@@ -329,6 +395,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dock_poll.borrow_mut().startup_hold = false;
         }
 
+        // Silent self-update handoff: apply downloaded update ONLY when user is not typing/dragging/editing!
+        {
+            let ready = {
+                let guard = restart_poll.lock().expect("restart lock");
+                guard.clone()
+            };
+            if let Some((new_path, force_now)) = ready {
+                let st = dock_poll.borrow();
+                let busy = st.drag.is_some()
+                    || st.resize.is_some()
+                    || (fg && (win.get_any_input_focused() || !win.get_draft_text().is_empty()));
+                drop(st);
+                if force_now || !busy {
+                    *restart_poll.lock().expect("restart lock") = None;
+                    match apply_in_place_and_restart(&new_path) {
+                        Ok(()) => {
+                            let _ = slint::quit_event_loop();
+                            return;
+                        }
+                        Err(e) => {
+                            win.set_update_status(SharedString::from(e));
+                            win.set_update_available(false);
+                        }
+                    }
+                }
+            }
+        }
+
         let Some((cx, cy)) = get_cursor_pos() else {
             return;
         };
@@ -338,26 +432,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if st.tucked {
             let monitors = list_monitors();
-            let mon = monitor_at_point(pos.x + (sz.width as i32) / 2, pos.y + (sz.height as i32) / 2, &monitors);
-            let edge_left = if st.edge == DockEdge::Right {
-                pos.x - 10
-            } else {
-                mon.left
+            let mon = monitor_at_point(
+                pos.x + (sz.width as i32) / 2,
+                pos.y + (sz.height as i32) / 2,
+                &monitors,
+            );
+            let is_inner = match st.edge {
+                DockEdge::Right => !is_outer_right_edge(mon, &monitors),
+                DockEdge::Left => !is_outer_left_edge(mon, &monitors),
+                DockEdge::None => false,
             };
-            let edge_right = if st.edge == DockEdge::Right {
-                mon.right()
+            // On internal dual-monitor seams, keep hit-zone strictly on the docked monitor's side
+            // and use a slightly longer 220ms hover delay so fast cross-screen cursor sweeps never misfire.
+            let (edge_left, edge_right) = if st.edge == DockEdge::Right {
+                (pos.x - if is_inner { 2 } else { 8 }, mon.right())
             } else {
-                pos.x + sz.width as i32 + 10
+                (mon.left, pos.x + sz.width as i32 + if is_inner { 2 } else { 8 })
             };
             let inside = cx >= edge_left
                 && cx <= edge_right
-                && cy >= pos.y - 8
-                && cy <= pos.y + sz.height as i32 + 8;
+                && cy >= pos.y - 4
+                && cy <= pos.y + sz.height as i32 + 4;
+            let open_delay = if is_inner {
+                INNER_HOVER_OPEN_MS
+            } else {
+                OUTER_HOVER_OPEN_MS
+            };
 
             if inside {
                 match st.hover_since {
                     None => st.hover_since = Some(Instant::now()),
-                    Some(t) if t.elapsed() >= Duration::from_millis(HOVER_OPEN_MS) => {
+                    Some(t) if t.elapsed() >= Duration::from_millis(open_delay) => {
                         st.hover_since = None;
                         st.tucked = false;
                         st.leave_since = None;
@@ -889,6 +994,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Settings: Auto-update toggle & proxy setting & manual check/update
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let update_tx = update_tx.clone();
+        app.on_toggle_auto_update(move || {
+            if let Some(win) = weak.upgrade() {
+                let next = !win.get_auto_update();
+                win.set_auto_update(next);
+                store.set_meta("auto_update", if next { "1" } else { "0" });
+                let _ = update_tx.send(UpdateCommand::Configure {
+                    auto_update: next,
+                    proxy: win.get_update_proxy().to_string(),
+                });
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let update_tx = update_tx.clone();
+        app.on_save_update_proxy(move |raw_proxy| {
+            let trimmed = raw_proxy.trim().to_string();
+            store.set_meta("update_proxy", &trimmed);
+            if let Some(win) = weak.upgrade() {
+                let _ = update_tx.send(UpdateCommand::Configure {
+                    auto_update: win.get_auto_update(),
+                    proxy: trimmed,
+                });
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let update_tx = update_tx.clone();
+        let restart_c = pending_restart.clone();
+        app.on_click_update_action(move || {
+            if let Some(win) = weak.upgrade() {
+                {
+                    let mut guard = restart_c.lock().expect("restart lock");
+                    if let Some((path, _)) = guard.as_ref() {
+                        *guard = Some((path.clone(), true));
+                        return;
+                    }
+                }
+                if win.get_update_available() {
+                    let _ = update_tx.send(UpdateCommand::ApplyNow);
+                } else {
+                    let _ = update_tx.send(UpdateCommand::CheckNow);
+                }
+            }
+        });
+    }
+
     // ==================== MULTI-MONITOR FREE DRAG + OUTER-EDGE MAGNETIC SNAP ====================
     {
         let weak = app.as_weak();
@@ -922,7 +1081,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let monitors = list_monitors();
             let mon = monitor_at_point(cx, cy, &monitors);
             let scale = win.window().scale_factor().max(1.0);
-            let snap_px = (SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
+            let outer_snap_px = (OUTER_SNAP_LOGICAL * scale).round() as i32;
+            let inner_snap_px = (INNER_SNAP_LOGICAL * scale).round() as i32;
+            let inner_break_px = (INNER_BREAKTHROUGH_LOGICAL * scale).round() as i32;
             let margin_px = (6.0 * scale).round() as i32;
             let cur_sz = win.window().size();
             let win_w = cur_sz.width as i32;
@@ -934,25 +1095,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let raw_x = sess.start_win_x + (cx - sess.start_cursor.0);
             let raw_y = sess.start_win_y + (cy - sess.start_cursor.1);
+            let raw_right = raw_x + win_w;
 
             let clamped_y = raw_y.clamp(
                 mon.top + 4,
                 (mon.bottom() - win_h - 4).max(mon.top + 4),
             );
 
-            // ONLY snap to OUTER screen edges — internal borders between dual monitors have ZERO resistance!
             let outer_left = is_outer_left_edge(mon, &monitors);
             let outer_right = is_outer_right_edge(mon, &monitors);
 
-            let (final_x, next_edge) = if outer_left && raw_x <= mon.left + snap_px {
+            // Outer edges: generous 42px snap + hard boundary clamp.
+            // Inner dual-monitor seams: gentle 26px snap with 36px break-through so you can
+            // BOTH dock/fold on the middle seam AND drag smoothly into the other monitor!
+            let dist_from_left = raw_x - mon.left;
+            let dist_from_right = mon.right() - raw_right;
+
+            let snap_left = if outer_left {
+                dist_from_left <= outer_snap_px
+            } else {
+                dist_from_left <= inner_snap_px && dist_from_left >= -inner_break_px
+            };
+
+            let snap_right = if outer_right {
+                dist_from_right <= outer_snap_px
+            } else {
+                dist_from_right <= inner_snap_px && dist_from_right >= -inner_break_px
+            };
+
+            let (final_x, next_edge) = if snap_left {
                 (mon.left + margin_px, DockEdge::Left)
-            } else if outer_right && raw_x + win_w >= mon.right() - snap_px {
+            } else if snap_right {
                 (
                     (mon.right() - win_w - margin_px).max(mon.left + margin_px),
                     DockEdge::Right,
                 )
             } else {
-                // Free floating across all monitors; only clamp against outer desktop walls
                 let mut x = raw_x;
                 if outer_left && x < mon.left + margin_px {
                     x = mon.left + margin_px;
@@ -1253,7 +1431,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        228.0f32.max(st.custom_height_logical.unwrap_or(0.0))
+        294.0f32.max(st.custom_height_logical.unwrap_or(0.0))
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {

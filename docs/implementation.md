@@ -12,9 +12,9 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 - **Pitfall**: Before `app.run()` displays the window, `window.scale_factor()` returns `1.0`, causing right-docked windows to spawn half off-screen once Windows applies `125%`/`150%` DPI scaling.
 - **Rule**: Always compute window bounds in **physical pixels** (`PhysicalPosition` / `PhysicalSize`), re-run `apply_window_geometry` in the post-init timer (`80ms`), and re-apply whenever `scale_factor()` changes in the poll loop.
 
-### Multi-Monitor Dragging & Outer-Edge-Only Snap
-- **Pitfall**: Clamping against `SPI_GETWORKAREA` locks the window to the primary monitor and creates an invisible wall between dual monitors.
-- **Rule**: Enumerate all screens via `EnumDisplayMonitors` (`platform::list_monitors()`). Only enable magnetic snapping on edges where `is_outer_left_edge` / `is_outer_right_edge` is true (no neighboring monitor shares that boundary).
+### Multi-Monitor Dragging & Break-Through Middle-Seam Snap
+- **Pitfall**: Hard clamping against `SPI_GETWORKAREA` locks the window to the primary monitor and creates an invisible wall between dual monitors.
+- **Rule**: Enumerate all screens via `EnumDisplayMonitors` (`platform::list_monitors()`). Outer edges use a `42px` snap with hard clamping; inner shared seams use a `26px` snap with a `36px` break-through distance so dragging past the seam smoothly crosses monitors, plus a `220ms` hover delay on inner seams to avoid misfires during fast cursor sweeps.
 
 ### True OS Foreground Focus & Auto-Tuck Reliability
 - **Pitfall 1**: Slint's internal `TextInput.has-focus` remains `true` even after the user clicks another OS application (Chrome/VS Code), permanently blocking auto-tuck.
@@ -27,8 +27,10 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 ### Inline Editing Without Vertical Jump
 - **Rule**: Keep single-line edit rows at the exact same `32px` height with no added border and `vertical-alignment: center` (`y: 0px`), only expanding row height when `editing-lines > 1`. Use `init => { self.focus(); }` on the edit `TextInput` and `FocusScope::capture-key-pressed` to intercept `Return` (submit) while allowing `Shift + Return` (newline).
 
-### Single Instance & Native OS Integrations
+### Single Instance, In-Place Silent Self-Update & Native OS Integrations
 - Acquire named mutex `Local\io.todoru.desktop.singleton` via `CreateMutexW` on startup to prevent duplicate overlapping instances.
+- **Silent Self-Update Handoff (`crates/desktop/src/updater.rs`)**: Both the Installer edition (`%LOCALAPPDATA%\todoru\todoru-desktop.exe`) and Portable edition replace `std::env::current_exe()` atomically (`cur -> cur.old`, `cur.new -> cur`, rollback on error) after SHA-256 verification against `checksums.txt`. Before spawning the new binary with `--post-update`, the old process **must** call `platform::release_single_instance()`, and the new binary retries mutex acquisition (`25 × 120ms`) and deletes leftover `.old` / `.new` files. Auto-restart waits until the user is not typing, editing, dragging, or resizing.
+- **Proxy Fallback**: All updaters (Desktop, CLI, Android) try the configured proxy (default `127.0.0.1:7890`, `3s` connect timeout) first and automatically fall back to a direct connection (`no_proxy` / `Proxy.NO_PROXY`, `8s` timeout) if unreachable.
 - Use native Win32 clipboard (`OpenClipboard` / `SetClipboardData(CF_UNICODETEXT)`) and registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) — never spawn PowerShell subprocesses.
 - Keep fixed tray ID `"io.todoru.desktop.tray"` so Windows remembers taskbar pin placement across restarts.
 
@@ -41,6 +43,8 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 ## 3. Android (`android/`) Guardrails
 
 - **Combined TLS TrustManager**: `TodoruApi.kt` merges **System CAs + Build-Time Embedded CA (`R.raw.embedded_ca`) + Optional User CA** in one `X509TrustManager`. Never disable TLS certificate validation.
-- **Clickable Empty Widget**: Always attach `setEmptyView(R.id.widget_list, R.id.widget_empty_tap)` AND bind `MainActivity` `PendingIntent` to `widget_root`, `widget_open_area`, and `widget_empty_tap`, or tapping an empty widget does nothing.
+- **Clickable Empty Widget & Anti-Mistap**: Always attach `setEmptyView(R.id.widget_list, R.id.widget_empty_tap)` AND bind `MainActivity` `PendingIntent` to `widget_root`, `widget_open_area`, and `widget_empty_tap`. Bind `setOnClickFillInIntent` for `ACTION_TOGGLE_TODO` **only to `R.id.widget_item_check`** (not `widget_item_root`) so tapping text or scrolling never accidentally archives.
+- **Swipe-to-Archive (`SwipeTodoTouchHelper.kt`)**: In `MainActivity` and `FloatingEdgeService`, always reset `view.animate().cancel()`, `view.translationX = 0f`, and `view.alpha = 1f` at the start of `BaseAdapter.getView()` so recycled rows never appear shifted/faded.
+- **In-App APK Updates (`TodoruUpdater.kt`)**: Requires `REQUEST_INSTALL_PACKAGES` permission and `FileProvider` (`@xml/file_paths` exposing `cache-path`). Always check `packageManager.canRequestPackageInstalls()` before launching `ACTION_VIEW` for the verified cached APK.
 - **Android 14+ Foreground Service**: `FloatingEdgeService` must declare `foregroundServiceType="specialUse"` and `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` in `AndroidManifest.xml`, and only start when the user enables the toggle and grants `SYSTEM_ALERT_WINDOW`.
 - **PKCS12 Keystore**: `keytool -storetype PKCS12` uses the same password for both store and key entry; keep `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD` identical.

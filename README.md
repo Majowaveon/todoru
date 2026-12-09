@@ -14,15 +14,20 @@ Ultra-lightweight, zero-chrome, self-hosted multi-device todo list (*Tuturu~*).
   - First launch automatically bootstraps a personal token (`POST /api/bootstrap`).
   - Sync across devices by exporting/importing one `todoru://...#token` URI (with option to clear or merge local todos on import).
 - **Desktop Interactions**:
-  - Free-floating drag across single/multi-monitor setups; magnetic snap on outer screen edges collapsing into a visible semi-circular pull-tab (`‹` / `›`).
-  - Edge & corner resizing, `Alt + Space` global quick-add, `Shift + Enter` multiline todos (collapsed to first line + `···`), single-click inline edit, instant archive grouped by completion date, and Windows autostart toggle.
+  - Free-floating drag across single/multi-monitor setups; magnetic snap on outer edges and dual-monitor middle seams (with break-through drag), collapsing into a visible D-shaped semi-circular pull-tab (`todoru`).
+  - Edge & corner resizing, `Alt + Space` global quick-add, `Shift + Enter` multiline todos (collapsed to first line + `···`), single-click inline edit, instant archive grouped by completion date, Windows autostart toggle, and **silent auto-update** (proxy `127.0.0.1:7890` → automatic direct fallback + SHA-256 verification).
 - **Android Dual Mode**:
-  - **Home Screen Widget** (0 background battery/RAM) + one-tap pin from Settings.
-  - **Optional Global Floating Edge Tab** over any app (toggleable in Settings).
+  - **Home Screen Widget** (0 background battery/RAM, checkbox-only tap to prevent accidental archives) + one-tap pin from Settings.
+  - **Optional Global Floating Edge Tab** over any app (toggleable in Settings) + **horizontal swipe-to-archive** in both app and overlay, plus in-app auto-updater.
 
 ## Download
 
-Grab the latest bare binaries (`.exe`, `.apk`, Linux server binary — no zip) directly from [GitHub Releases (Latest)](https://github.com/Majowaveon/todoru/releases/latest).
+Grab the latest bare binaries directly from [GitHub Releases (Latest)](https://github.com/Majowaveon/todoru/releases/latest):
+- **Windows Installer**: `todoru-setup-windows-x86_64-<ver>.exe` (recommended — installs to `%LOCALAPPDATA%\todoru` with Start Menu & Uninstaller, supports silent in-place updates)
+- **Windows Portable**: `todoru-portable-windows-x86_64-<ver>.exe` (single-file green edition, also supports silent in-place self-updates)
+- **Windows CLI**: `todoru-cli-windows-x86_64-<ver>.exe` (`todoru update` to self-update)
+- **Android**: `todoru-android-<ver>.apk`
+- **Linux Server**: `todoru-server-linux-x86_64-<ver>`
 
 ## CLI Usage
 
@@ -35,6 +40,7 @@ todoru --json list
 todoru done 1
 todoru uri
 todoru watch
+todoru update --check
 ```
 
 ## Documentation

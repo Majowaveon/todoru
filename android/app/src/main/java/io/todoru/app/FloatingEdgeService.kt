@@ -107,15 +107,16 @@ class FloatingEdgeService : Service() {
         if (pillView != null) return
         val v = TextView(this).apply {
             setBackgroundResource(R.drawable.bg_edge_pill)
-            text = "‹"
-            textSize = 18f
+            text = "t\no\nd\no\nr\nu"
+            textSize = 9.5f
+            setLineSpacing(0f, 0.85f)
             setTextColor(Color.parseColor("#CCD8DEE9"))
             gravity = Gravity.CENTER
-            setPadding(dp(3), 0, 0, dp(2))
+            setPadding(dp(2), dp(4), 0, dp(4))
         }
         val params = WindowManager.LayoutParams(
             dp(24),
-            dp(52),
+            dp(88),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -277,6 +278,10 @@ class FloatingEdgeService : Service() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val view = convertView ?: LayoutInflater.from(this@FloatingEdgeService)
                 .inflate(R.layout.widget_todo_item, parent, false)
+            view.animate().cancel()
+            view.translationX = 0f
+            view.alpha = 1f
+
             val item = rows[position]
             val prio = view.findViewById<View>(R.id.widget_item_prio)
             val check = view.findViewById<ImageView>(R.id.widget_item_check)
@@ -296,12 +301,27 @@ class FloatingEdgeService : Service() {
             title.text = preview
             title.setTextColor(Color.parseColor("#FFE6E8EC"))
 
-            view.setOnClickListener {
+            val commitArchive = {
                 store.toggleDoneLocal(item.id)
                 submit(store.listActive())
                 TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
                 triggerSync()
             }
+
+            prio.setOnClickListener {
+                store.cyclePriorityLocal(item.id)
+                submit(store.listActive())
+                TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
+                triggerSync()
+            }
+            check.setOnClickListener { commitArchive() }
+
+            // Swipe left/right to archive; tapping text does not accidentally archive
+            SwipeTodoTouchHelper.attach(
+                view = view,
+                thresholdPx = dp(68).toFloat(),
+                onSwipeCommit = commitArchive
+            )
             return view
         }
     }

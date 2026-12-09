@@ -1,6 +1,7 @@
 package io.todoru.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,6 +13,9 @@ import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -29,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,6 +51,12 @@ class MainActivity : Activity() {
     private var showCompleted = false
     private val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
 
+    private var pkgVer: String = "dev"
+    private var pendingUpdateInfo: ReleaseUpdate? = null
+    private var readyApkFile: File? = null
+    private var readyApkVersion: String? = null
+    private var updateBusy = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -58,13 +69,17 @@ class MainActivity : Activity() {
         val settingsPanel = findViewById<View>(R.id.panel_settings)
         val uriInput = findViewById<EditText>(R.id.input_uri)
         val clearOnImportChk = findViewById<CheckBox>(R.id.chk_clear_on_import)
+        val autoUpdateChk = findViewById<CheckBox>(R.id.chk_auto_update)
+        val updateProxyInput = findViewById<EditText>(R.id.input_update_proxy)
+        val updateActionBtn = findViewById<TextView>(R.id.btn_update_action)
+        val mainUpdateBtn = findViewById<TextView>(R.id.btn_main_update)
         val toggleCompletedBtn = findViewById<TextView>(R.id.btn_toggle_completed)
         val copyBtn = findViewById<TextView>(R.id.btn_copy_uri)
         val saveBtn = findViewById<TextView>(R.id.btn_save_settings)
         val pinWidgetBtn = findViewById<TextView>(R.id.btn_pin_widget)
         val overlayBtn = findViewById<TextView>(R.id.btn_toggle_overlay)
 
-        val pkgVer = try {
+        pkgVer = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "dev"
         } catch (_: Exception) {
             "dev"
@@ -80,6 +95,39 @@ class MainActivity : Activity() {
             if (TodoruApi.defaultServerUrl(this).isEmpty()) {
                 settingsPanel.visibility = View.VISIBLE
             }
+        }
+
+        autoUpdateChk.isChecked = store.isAutoUpdateEnabled()
+        autoUpdateChk.setOnCheckedChangeListener { _, checked ->
+            store.setAutoUpdateEnabled(checked)
+            if (checked && pendingUpdateInfo != null && readyApkFile == null && !updateBusy) {
+                startUpdateCheck(manual = false, forceDownload = true)
+            }
+        }
+
+        updateProxyInput.setText(store.updateProxy())
+        updateProxyInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                store.setUpdateProxy(s?.toString().orEmpty())
+            }
+        })
+
+        mainUpdateBtn.setOnClickListener {
+            readyApkFile?.takeIf { it.exists() }?.let { apk ->
+                TodoruUpdater.installApk(this, apk)
+            }
+        }
+
+        updateActionBtn.setOnClickListener {
+            if (updateBusy) return@setOnClickListener
+            val ready = readyApkFile
+            if (ready != null && ready.exists()) {
+                TodoruUpdater.installApk(this, ready)
+                return@setOnClickListener
+            }
+            startUpdateCheck(manual = true, forceDownload = pendingUpdateInfo != null)
         }
 
         findViewById<View>(R.id.btn_main_settings).setOnClickListener {
@@ -186,6 +234,7 @@ class MainActivity : Activity() {
         updateSyncBanner()
         updateOverlayButton()
         triggerSync()
+        startUpdateCheck(manual = false, forceDownload = false)
     }
 
     override fun onResume() {
@@ -206,6 +255,8 @@ class MainActivity : Activity() {
         super.onDestroy()
         scope.cancel()
     }
+
+    private fun dp(v: Int): Float = v * resources.displayMetrics.density
 
     private fun updateOverlayButton() {
         val btn = findViewById<TextView>(R.id.btn_toggle_overlay)
@@ -230,6 +281,69 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun setUpdateUi(label: String, highlight: Boolean, showTopBadge: Boolean) {
+        val btn = findViewById<TextView>(R.id.btn_update_action)
+        val topBadge = findViewById<TextView>(R.id.btn_main_update)
+        btn.text = label
+        if (highlight) {
+            btn.setBackgroundColor(Color.parseColor("#443FB950"))
+            btn.setTextColor(Color.parseColor("#FFE6E8EC"))
+        } else {
+            btn.setBackgroundColor(Color.parseColor("#18FFFFFF"))
+            btn.setTextColor(Color.parseColor("#FF9AA3B2"))
+        }
+        topBadge.visibility = if (showTopBadge) View.VISIBLE else View.GONE
+    }
+
+    private fun startUpdateCheck(manual: Boolean, forceDownload: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        val proxy = store.updateProxy()
+        val autoEnabled = store.isAutoUpdateEnabled()
+        if (manual) {
+            setUpdateUi("检查中…", highlight = false, showTopBadge = readyApkFile != null)
+        }
+
+        scope.launch {
+            try {
+                val info = pendingUpdateInfo?.takeIf { forceDownload }
+                    ?: withContext(Dispatchers.IO) {
+                        TodoruUpdater.checkLatest(pkgVer, proxy)
+                    }
+                if (info == null) {
+                    pendingUpdateInfo = null
+                    readyApkFile = null
+                    readyApkVersion = null
+                    setUpdateUi(if (manual) "已是最新" else "检查更新", highlight = false, showTopBadge = false)
+                    updateBusy = false
+                    return@launch
+                }
+
+                pendingUpdateInfo = info
+                if (autoEnabled || forceDownload || manual) {
+                    setUpdateUi("下载 ${info.version}…", highlight = false, showTopBadge = false)
+                    val file = withContext(Dispatchers.IO) {
+                        TodoruUpdater.downloadAndVerify(this@MainActivity, info, proxy, pkgVer)
+                    }
+                    readyApkFile = file
+                    readyApkVersion = info.version
+                    setUpdateUi("安装 ${info.version}", highlight = true, showTopBadge = true)
+                    if (manual) {
+                        TodoruUpdater.installApk(this@MainActivity, file)
+                    }
+                } else {
+                    setUpdateUi("更新 ${info.version}", highlight = true, showTopBadge = false)
+                }
+            } catch (_: Exception) {
+                if (manual) {
+                    setUpdateUi("检查失败·重试", highlight = false, showTopBadge = readyApkFile != null)
+                }
+            } finally {
+                updateBusy = false
+            }
+        }
+    }
+
     private fun triggerSync() {
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -246,6 +360,56 @@ class MainActivity : Activity() {
             TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
             FloatingEdgeService.notifyRefresh(this@MainActivity)
         }
+    }
+
+    private fun showEditDialog(item: TodoItem) {
+        val edit = EditText(this).apply {
+            setText(item.title)
+            setSelection(item.title.length)
+            setTextColor(Color.parseColor("#FFE6E8EC"))
+            setHintTextColor(Color.parseColor("#55E6E8EC"))
+            setBackgroundColor(Color.parseColor("#18FFFFFF"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            maxLines = 8
+            val pad = dp(12).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setView(edit)
+            .setPositiveButton("保存") { _, _ ->
+                val updated = edit.text?.toString()?.trim().orEmpty()
+                if (updated.isNotEmpty() && updated != item.title) {
+                    store.updateTitleLocal(item.id, updated)
+                    render()
+                    TodoruWidgetProvider.notifyAllWidgets(this)
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showRowMenu(item: TodoItem) {
+        val actions = arrayOf(
+            if (item.done) "恢复为待办" else "完成并归档",
+            "切换优先级",
+            "删除"
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> store.toggleDoneLocal(item.id)
+                    1 -> store.cyclePriorityLocal(item.id)
+                    2 -> store.deleteLocal(item.id)
+                }
+                render()
+                TodoruWidgetProvider.notifyAllWidgets(this)
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
+            }
+            .show()
     }
 
     private fun render() {
@@ -303,6 +467,10 @@ class MainActivity : Activity() {
                 is ListRow.Todo -> {
                     val view = convertView ?: LayoutInflater.from(this@MainActivity)
                         .inflate(R.layout.widget_todo_item, parent, false)
+                    view.animate().cancel()
+                    view.translationX = 0f
+                    view.alpha = 1f
+
                     val item = row.item
                     val prio = view.findViewById<View>(R.id.widget_item_prio)
                     val check = view.findViewById<ImageView>(R.id.widget_item_check)
@@ -337,21 +505,28 @@ class MainActivity : Activity() {
                         FloatingEdgeService.notifyRefresh(this@MainActivity)
                         triggerSync()
                     }
-                    view.setOnClickListener {
+                    check.setOnClickListener {
                         store.toggleDoneLocal(item.id)
                         render()
                         TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
                         FloatingEdgeService.notifyRefresh(this@MainActivity)
                         triggerSync()
                     }
-                    view.setOnLongClickListener {
-                        store.deleteLocal(item.id)
-                        render()
-                        TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
-                        FloatingEdgeService.notifyRefresh(this@MainActivity)
-                        triggerSync()
-                        true
-                    }
+
+                    // Swipe left/right to archive; tap text to edit/view; long-press for menu
+                    SwipeTodoTouchHelper.attach(
+                        view = view,
+                        thresholdPx = dp(80),
+                        onSwipeCommit = {
+                            store.toggleDoneLocal(item.id)
+                            render()
+                            TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
+                            FloatingEdgeService.notifyRefresh(this@MainActivity)
+                            triggerSync()
+                        },
+                        onTap = { showEditDialog(item) },
+                        onLongPress = { showRowMenu(item) }
+                    )
                     return view
                 }
             }

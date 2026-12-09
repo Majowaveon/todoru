@@ -87,13 +87,35 @@ jobs:
       - shell: pwsh
         run: |
           cargo build --release --bin todoru --bin todoru-desktop
-          New-Item -ItemType Directory -Force -Path dist/desktop, dist/cli | Out-Null
-          Copy-Item target/release/todoru-desktop.exe "dist/desktop/todoru-desktop-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
+          New-Item -ItemType Directory -Force -Path dist/portable, dist/cli, dist/installer | Out-Null
+          Copy-Item target/release/todoru-desktop.exe "dist/portable/todoru-portable-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
           Copy-Item target/release/todoru.exe "dist/cli/todoru-cli-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
+
+          # Build per-user NSIS Installer (installs todoru-desktop.exe + todoru.exe to %LOCALAPPDATA%\todoru)
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $makensis) {
+            $fallback = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $fallback) { $makensis = $fallback }
+          }
+          if (-not $makensis) {
+            throw "makensis.exe not found on runner"
+          }
+          $outInstaller = Join-Path (Get-Location) "dist\installer\todoru-setup-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
+          & $makensis `
+            "/DPRODUCT_VERSION=$env:TODORU_BUILD_VERSION" `
+            "/DDESKTOP_BIN=$(Join-Path (Get-Location) 'target\release\todoru-desktop.exe')" `
+            "/DCLI_BIN=$(Join-Path (Get-Location) 'target\release\todoru.exe')" `
+            "/DOUTFILE=$outInstaller" `
+            "deploy\installer.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: todoru-desktop-windows-x86_64-${{ needs.version.outputs.version }}
-          path: dist/desktop/todoru-desktop-windows-x86_64-*.exe
+          name: todoru-setup-windows-x86_64-${{ needs.version.outputs.version }}
+          path: dist/installer/todoru-setup-windows-x86_64-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: todoru-portable-windows-x86_64-${{ needs.version.outputs.version }}
+          path: dist/portable/todoru-portable-windows-x86_64-*.exe
       - uses: actions/upload-artifact@v4
         with:
           name: todoru-cli-windows-x86_64-${{ needs.version.outputs.version }}
@@ -173,13 +195,16 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: downloaded-artifacts
-      - name: Collect 4 bare release assets
+      - name: Collect release assets and generate SHA-256 checksums
         run: |
           mkdir -p release-assets
-          cp "downloaded-artifacts/todoru-desktop-windows-x86_64-${VER}/todoru-desktop-windows-x86_64-${VER}.exe" release-assets/
+          cp "downloaded-artifacts/todoru-setup-windows-x86_64-${VER}/todoru-setup-windows-x86_64-${VER}.exe" release-assets/
+          cp "downloaded-artifacts/todoru-portable-windows-x86_64-${VER}/todoru-portable-windows-x86_64-${VER}.exe" release-assets/
           cp "downloaded-artifacts/todoru-cli-windows-x86_64-${VER}/todoru-cli-windows-x86_64-${VER}.exe" release-assets/
           cp "downloaded-artifacts/todoru-android-${VER}/todoru-android-${VER}.apk" release-assets/
           cp "downloaded-artifacts/todoru-server-linux-x86_64-${VER}/todoru-server-linux-x86_64-${VER}" release-assets/
+          (cd release-assets && sha256sum * > checksums.txt)
+          cat release-assets/checksums.txt
           ls -lh release-assets/
       - name: Create or update GitHub Release (Latest)
         run: |

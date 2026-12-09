@@ -9,13 +9,14 @@
 
 ## 2. Desktop Window Behavior (`todoru-desktop`)
 
-### Tucked State (Semi-Circular Floating Tab)
-- When snapped to an **outer** screen edge and auto-tucked, collapses into a `26×64` logical window showing a dark translucent semi-circle (`#1C2028E6`) with a bright rim (`#D8DEE977`) and inward chevron (`‹` / `›`), clearly visible against both light and dark wallpapers.
-- Hovering the edge tab for `120ms` smoothly expands the card.
+### Tucked State (D-Shaped Semi-Circle Tab)
+- When snapped to any monitor edge (outer edge or dual-monitor middle seam) and auto-tucked, collapses into a `26×96` logical window showing a dark translucent D-shaped rounded ear (`#1C2028E8`) with a bright rim (`#D8DEE977`) and crisp vertical `t o d o r u` lettering, clearly visible on both light and dark wallpapers.
+- Hovering expands the card (`120ms` on outer screen edges; `220ms` on dual-monitor inner seams to prevent accidental expansion during fast cross-screen cursor sweeps).
 
-### Free-Floating vs. Magnetic Outer-Edge Snap
+### Free-Floating vs. Magnetic Snap (With Dual-Monitor Break-Through)
 - The entire top bar (`24px`, excluding right Pin & Gear buttons) is freely draggable anywhere across single or multiple monitors.
-- **Magnetic snap (`42px` threshold)** applies **only to outer desktop boundaries** — shared inner borders between dual monitors have zero resistance so the window glides freely between screens.
+- **Outer monitor edges**: Generous `42px` magnetic snap + boundary clamp.
+- **Dual-monitor inner seams**: Gentle `26px` snap so you can dock and fold on either side of the middle seam, with a `36px` break-through threshold so continuing to drag smoothly crosses into the neighboring monitor.
 - Edge & corner handles (`5px` left/right/bottom, `8px` bottom corners) resize width (`220–640px`) and height (`120px–88%` screen height).
 
 ### Auto-Tuck Rules
@@ -42,13 +43,16 @@
   2. Import Token (`todoru://https://host#token`) + checkbox **`导入时清空当前待办`** (checked by default; unchecking merges local todos into the imported account).
   3. Export Token (instant native clipboard copy with `已复制 ✓` feedback).
   4. Launch at Startup toggle (`HKCU\...\Run`).
+  5. **Silent Auto-Update** toggle (enabled by default) + configurable **Update Proxy** (defaults to `127.0.0.1:7890`; tries proxy first with a fast timeout and automatically falls back to direct GitHub connection) + version / manual check button.
 
 ## 3. Android Dual-Mode UX (`android/`)
 
-- **Zero-Config Onboarding**: Automatically bootstraps a personal token from the built-in server URL on first launch; Settings supports Export Token and Import Token (with clear/merge option).
+- **Zero-Config Onboarding**: Automatically bootstraps a personal token from the built-in server URL on first launch; Settings supports Export Token, Import Token (with clear/merge option), Silent Auto-Update toggle, and Update Proxy (`127.0.0.1:7890` → direct fallback).
+- **Anti-Mistap Interactions**:
+  - **Main App & Floating Overlay**: **Swipe left or right** on a task row to archive/unarchive (or tap the left checkbox circle intentionally). Tapping task text in the app opens a clean multiline edit dialog instead of archiving; long-pressing opens a 3-action menu (Archive / Cycle Priority / Delete).
 - **Mode 1 — Home Screen Widget (Default, 0 Background RAM/Battery)**:
-  - Dark translucent scrollable checklist on home screen; tap any row to toggle done immediately; tap `+` for a floating single-line quick-add dialog; tap `⟳` to sync; tap empty area to open app.
+  - Dark translucent scrollable checklist on home screen; **only tapping the left checkbox circle** (`34dp` hit area) toggles done so tapping text or scrolling never mis-archives; tap `+` for a floating single-line quick-add dialog; tap `⟳` to sync; tap header/empty area to open app.
   - One-tap **「添加桌面小组件」** button inside Settings (`requestPinAppWidget`).
 - **Mode 2 — Optional Global Floating Edge Tab**:
   - Toggleable in Settings (**「侧边悬浮：开/关」**, off by default).
-  - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark semi-circular pull-tab (`‹`) on the right screen edge over any app; tap to expand, tap outside to collapse.
+  - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark D-shaped pull-tab with vertical `t o d o r u` lettering on the right screen edge over any app; tap to expand, swipe rows to archive, tap outside to collapse.

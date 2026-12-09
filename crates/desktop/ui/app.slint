@@ -34,11 +34,15 @@ export component AppWindow inherits Window {
     in-out property <bool> copied-flash: false;
     in-out property <bool> import-clear-local: true;
     in-out property <bool> autostart: false;
+    in-out property <bool> auto-update: true;
+    in-out property <string> update-proxy: "127.0.0.1:7890";
+    in-out property <string> update-status: "检查更新";
+    in-out property <bool> update-available: false;
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
-    // True whenever any text input (quick-add, inline todo edit, or token input) has internal focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || (root.editing-id != "");
+    // True whenever any text input (quick-add, inline todo edit, or settings inputs) has internal focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || (root.editing-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -59,6 +63,9 @@ export component AppWindow inherits Window {
     callback save-config(string, bool);
     callback copy-uri();
     callback toggle-autostart();
+    callback toggle-auto-update();
+    callback save-update-proxy(string);
+    callback click-update-action();
     callback drag-start();
     callback drag-move();
     callback drag-end();
@@ -93,31 +100,31 @@ export component AppWindow inherits Window {
             reject
         }
 
-        // ==================== TUCKED EDGE SEMI-CIRCLE TAB (visible on both light & dark screens) ====================
+        // ==================== TUCKED EDGE D-SHAPED SEMI-CIRCLE TAB (vertical "todoru") ====================
         Rectangle {
             visible: root.tucked;
             width: 100%;
             height: 100%;
             background: transparent;
 
-            // Clipped half-circle flush against the screen edge
+            // Clipped D-shaped rounded ear flush against screen edge
             Rectangle {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
                 width: parent.width;
-                height: 56px;
+                height: 92px;
                 clip: true;
                 background: transparent;
 
                 Rectangle {
-                    width: 52px;
-                    height: 52px;
+                    width: 44px;
+                    height: 88px;
                     y: 2px;
                     x: root.dock-right
-                        ? (capsule-touch.has-hover ? 0px : 3px)
-                        : (capsule-touch.has-hover ? -26px : -29px);
-                    border-radius: 26px;
-                    background: capsule-touch.has-hover ? #282E3AF2 : #1C2028E6;
+                        ? (capsule-touch.has-hover ? 0px : 2px)
+                        : (capsule-touch.has-hover ? -18px : -20px);
+                    border-radius: 22px;
+                    background: capsule-touch.has-hover ? #282E3AF2 : #1C2028E8;
                     border-width: 1.5px;
                     border-color: capsule-touch.has-hover ? #E6E8ECCC : #D8DEE977;
                     animate x { duration: 100ms; }
@@ -125,21 +132,25 @@ export component AppWindow inherits Window {
                     animate border-color { duration: 120ms; }
                 }
 
-                // Subtle inward chevron inside the semi-circle tab
-                Path {
-                    width: 6px;
-                    height: 10px;
-                    y: 23px;
+                // Crisp vertical "todoru" lettering inside the D-shaped tab
+                VerticalLayout {
+                    width: 24px;
+                    height: 76px;
+                    y: 8px;
                     x: root.dock-right
-                        ? (capsule-touch.has-hover ? 9px : 11px)
-                        : (capsule-touch.has-hover ? 11px : 9px);
-                    viewbox-width: 6;
-                    viewbox-height: 10;
-                    stroke: capsule-touch.has-hover ? #FFFFFF : #D8DEE9B8;
-                    stroke-width: 1.6px;
-                    fill: transparent;
-                    commands: root.dock-right ? "M 4.6 1 L 1.2 5 L 4.6 9" : "M 1.4 1 L 4.8 5 L 1.4 9";
-                    animate x { duration: 100ms; }
+                        ? (capsule-touch.has-hover ? 2px : 3px)
+                        : (capsule-touch.has-hover ? 0px : -1px);
+                    alignment: center;
+                    spacing: -1px;
+
+                    for ch in ["t", "o", "d", "o", "r", "u"]: Text {
+                        text: ch;
+                        font-size: 10px;
+                        font-weight: 600;
+                        color: capsule-touch.has-hover ? #FFFFFF : #D8DEE9CC;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
 
@@ -497,11 +508,116 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        text: "todoru " + root.build-version;
-                        font-size: 10px;
-                        color: #FFFFFF38;
-                        horizontal-alignment: right;
+                    // Auto-update toggle (default ON)
+                    autoupdate-row := TouchArea {
+                        height: 26px;
+                        clicked => { root.toggle-auto-update(); }
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            border-radius: 6px;
+                            background: autoupdate-row.has-hover ? #FFFFFF0C : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: "静默自动更新";
+                                    font-size: 12px;
+                                    color: #D2D7E0;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    width: 30px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8px;
+                                    background: root.auto-update ? #3FB950BB : #FFFFFF24;
+
+                                    Rectangle {
+                                        x: root.auto-update ? 16px : 2px;
+                                        y: 2px;
+                                        width: 12px;
+                                        height: 12px;
+                                        border-radius: 6px;
+                                        background: #FFFFFF;
+                                        animate x { duration: 120ms; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Update proxy (default 127.0.0.1:7890, auto-falls back to direct)
+                    HorizontalLayout {
+                        height: 26px;
+                        spacing: 6px;
+                        padding-left: 4px;
+                        padding-right: 2px;
+
+                        Text {
+                            text: "更新代理";
+                            font-size: 11px;
+                            color: #9AA3B2;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            y: 1px;
+                            border-radius: 5px;
+                            background: #FFFFFF0A;
+                            border-width: 1px;
+                            border-color: #FFFFFF16;
+
+                            proxy-input := TextInput {
+                                x: 6px;
+                                y: 3px;
+                                width: parent.width - 12px;
+                                height: 18px;
+                                font-size: 11px;
+                                color: #D2D7E0;
+                                text <=> root.update-proxy;
+                                single-line: true;
+                                accepted => { root.save-update-proxy(root.update-proxy); }
+                                edited => { root.save-update-proxy(self.text); }
+                            }
+                        }
+                    }
+
+                    // Version + clickable update status row
+                    HorizontalLayout {
+                        height: 20px;
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        alignment: space-between;
+
+                        Text {
+                            text: "todoru " + root.build-version;
+                            font-size: 10px;
+                            color: #FFFFFF48;
+                            vertical-alignment: center;
+                        }
+
+                        upd-btn := TouchArea {
+                            width: upd-txt.preferred-width + 8px;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.click-update-action(); }
+
+                            upd-txt := Text {
+                                text: root.update-status;
+                                font-size: 10px;
+                                color: root.update-available ? #3FB950 : (upd-btn.has-hover ? #E6E8EC : #FFFFFF66);
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                 }
 

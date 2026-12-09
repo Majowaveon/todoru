@@ -115,6 +115,18 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().putBoolean("overlay_enabled", enabled).apply()
     }
 
+    fun isAutoUpdateEnabled(): Boolean = prefs.getBoolean("auto_update", true)
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_update", enabled).apply()
+    }
+
+    fun updateProxy(): String = prefs.getString("update_proxy", DEFAULT_UPDATE_PROXY).orEmpty()
+
+    fun setUpdateProxy(proxy: String) {
+        prefs.edit().putString("update_proxy", proxy.trim()).apply()
+    }
+
     fun clearTodos() {
         writableDatabase.execSQL("DELETE FROM todos")
         writableDatabase.execSQL("DELETE FROM outbox")
@@ -290,6 +302,24 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         return updated
     }
 
+    fun updateTitleLocal(id: String, rawTitle: String): TodoItem? {
+        val cur = getTodo(id) ?: return null
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty() || trimmed == cur.title) return cur
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val updated = cur.copy(title = trimmed, updatedAt = now)
+        upsertTodo(updated)
+        pushOutbox(
+            "update",
+            JSONObject().apply {
+                put("id", updated.id)
+                put("title", updated.title)
+                put("updated_at", updated.updatedAt)
+            }
+        )
+        return updated
+    }
+
     fun deleteLocal(id: String) {
         val cur = getTodo(id) ?: return
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
@@ -329,6 +359,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
     }
 
     companion object {
+        const val DEFAULT_UPDATE_PROXY = "127.0.0.1:7890"
+
         fun parseConnectionUri(raw: String): Pair<String, String>? {
             val trimmed = raw.trim()
             if (!trimmed.startsWith("todoru://")) return null

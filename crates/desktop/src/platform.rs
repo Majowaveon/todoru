@@ -70,8 +70,10 @@ pub fn monitor_at_point(x: i32, y: i32, all: &[WorkArea]) -> WorkArea {
 mod imp {
     use super::WorkArea;
     use std::ptr;
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use windows_sys::Win32::Foundation::{
-        BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, RECT,
+        BOOL, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, LPARAM,
+        POINT, RECT,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
@@ -102,15 +104,36 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn acquire_single_instance() -> bool {
+    static MUTEX_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn acquire_single_instance(wait_post_update: bool) -> bool {
         let name = to_wide("Local\\io.todoru.desktop.singleton");
-        unsafe {
-            let h = CreateMutexW(ptr::null(), 1, name.as_ptr());
-            if h.is_null() {
-                return true;
+        let attempts = if wait_post_update { 25 } else { 1 };
+        for i in 0..attempts {
+            unsafe {
+                let h = CreateMutexW(ptr::null(), 1, name.as_ptr());
+                if h.is_null() {
+                    return true;
+                }
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    MUTEX_HANDLE.store(h as isize, Ordering::SeqCst);
+                    return true;
+                }
+                CloseHandle(h);
             }
-            // Keep mutex handle alive for the lifetime of the process
-            GetLastError() != ERROR_ALREADY_EXISTS
+            if i + 1 < attempts {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
+        false
+    }
+
+    pub fn release_single_instance() {
+        let raw = MUTEX_HANDLE.swap(0, Ordering::SeqCst);
+        if raw != 0 {
+            unsafe {
+                CloseHandle(raw as HANDLE);
+            }
         }
     }
 
@@ -349,9 +372,11 @@ mod imp {
 mod imp {
     use super::WorkArea;
 
-    pub fn acquire_single_instance() -> bool {
+    pub fn acquire_single_instance(_wait_post_update: bool) -> bool {
         true
     }
+
+    pub fn release_single_instance() {}
 
     pub fn get_primary_work_area() -> WorkArea {
         WorkArea::default()
@@ -391,5 +416,5 @@ mod imp {
 pub use imp::{
     acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos,
     get_primary_work_area, is_autostart_enabled, is_lbutton_down, is_window_foreground,
-    list_monitors, set_autostart_enabled,
+    list_monitors, release_single_instance, set_autostart_enabled,
 };

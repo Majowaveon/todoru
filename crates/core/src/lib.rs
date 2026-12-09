@@ -11,6 +11,8 @@ pub const PRIORITY_URGENT: u8 = 2;
 pub const BUILD_VERSION: &str = env!("TODORU_VERSION");
 pub const DEFAULT_SERVER_URL: &str = env!("TODORU_DEFAULT_SERVER_URL");
 pub const EMBEDDED_CA_PEM: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded_ca.pem"));
+pub const GITHUB_REPO: &str = "Majowaveon/todoru";
+pub const DEFAULT_PROXY_URL: &str = "http://127.0.0.1:7890";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoItem {
@@ -221,9 +223,66 @@ pub fn parse_priority_prefix(input: &str) -> (u8, String) {
     (PRIORITY_NORMAL, trimmed.to_string())
 }
 
+/// Parses `yymmdd-id` or `vYYMMDD-id` into a sortable `(yymmdd, id)` tuple.
+pub fn parse_daily_version(raw: &str) -> Option<(u32, u32)> {
+    let s = raw.trim().trim_start_matches(['v', 'V']);
+    let (date_str, id_str) = s.split_once('-')?;
+    if date_str.len() != 6 {
+        return None;
+    }
+    let date: u32 = date_str.parse().ok()?;
+    let id: u32 = id_str.parse().ok()?;
+    Some((date, id))
+}
+
+/// Returns true iff `remote` is strictly newer than `local`.
+pub fn is_newer_version(local: &str, remote: &str) -> bool {
+    match (parse_daily_version(local), parse_daily_version(remote)) {
+        (Some(l), Some(r)) => r > l,
+        _ => false,
+    }
+}
+
+/// Finds the expected SHA-256 hex digest for `filename` in a standard `sha256sum` file.
+pub fn lookup_checksum(checksums_text: &str, filename: &str) -> Option<String> {
+    for line in checksums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_daily_versions_numerically() {
+        assert!(is_newer_version("261209-9", "v261209-10"));
+        assert!(is_newer_version("261209-10", "261210-1"));
+        assert!(!is_newer_version("261209-10", "v261209-10"));
+        assert!(!is_newer_version("261209-10", "v261209-9"));
+        assert!(!is_newer_version("dev", "v261209-10"));
+    }
+
+    #[test]
+    fn parses_checksums_file() {
+        let hash = "a".repeat(64);
+        let text = format!("{hash}  todoru-desktop-windows-x86_64-261209-10.exe\n");
+        assert_eq!(
+            lookup_checksum(&text, "todoru-desktop-windows-x86_64-261209-10.exe"),
+            Some(hash)
+        );
+        assert_eq!(lookup_checksum(&text, "other.exe"), None);
+    }
 
     #[test]
     fn parses_connection_uri_with_subpath() {

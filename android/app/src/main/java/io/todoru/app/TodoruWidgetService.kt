@@ -49,7 +49,8 @@ private class TodoruWidgetFactory(private val context: Context) :
         val fill = Intent().apply {
             putExtra(TodoruWidgetProvider.EXTRA_TODO_ID, item.id)
         }
-        rv.setOnClickFillInIntent(R.id.widget_item_root, fill)
+        // Only bind toggle to the checkbox circle so tapping text / scrolling never mis-archives
+        rv.setOnClickFillInIntent(R.id.widget_item_check, fill)
         return rv
     }
 

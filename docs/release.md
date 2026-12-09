@@ -9,11 +9,13 @@
 ## 2. CI Triggers & Release Assets (`.github/workflows/build.yml`)
 
 - **Trigger**: `push` to `main` (ignoring `**.md`, `docs/**`, `.gitignore`, `LICENSE`) or manual `workflow_dispatch`.
-- **GitHub Release (`Latest`)**: Automatically creates/updates tag `v<yymmdd-id>` with **4 bare direct-download files** (no zip wrapper):
-  1. `todoru-desktop-windows-x86_64-<yymmdd-id>.exe`
-  2. `todoru-cli-windows-x86_64-<yymmdd-id>.exe`
-  3. `todoru-android-<yymmdd-id>.apk` (formally signed & verified via `apksigner`)
-  4. `todoru-server-linux-x86_64-<yymmdd-id>`
+- **GitHub Release (`Latest`)**: Automatically creates/updates tag `v<yymmdd-id>` with **5 bare direct-download artifacts + SHA-256 checksums** (no zip wrapper):
+  1. `todoru-setup-windows-x86_64-<yymmdd-id>.exe` — Per-user NSIS Installer (`%LOCALAPPDATA%\todoru\`, installs `todoru-desktop.exe` + `todoru.exe`, Start Menu shortcuts, Windows Uninstaller; no admin UAC required)
+  2. `todoru-portable-windows-x86_64-<yymmdd-id>.exe` — Single-file portable Windows desktop binary (also downloaded by Desktop in-place auto-updater)
+  3. `todoru-cli-windows-x86_64-<yymmdd-id>.exe` — Single-file Windows CLI (supports `todoru update [--check] [--proxy <url>]`)
+  4. `todoru-android-<yymmdd-id>.apk` — Formally signed & `apksigner`-verified Android APK
+  5. `todoru-server-linux-x86_64-<yymmdd-id>` — Linux x86_64 server binary
+  6. `checksums.txt` — SHA-256 verification manifest for all 5 artifacts
 
 ## 3. GitHub Repository Secrets (Names Only — Never Commit Values)
 

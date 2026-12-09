@@ -1,10 +1,14 @@
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
-use reqwest::{Certificate, Client};
+use reqwest::{Certificate, Client, Proxy};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::time::Duration;
 use todoru_core::{
-    ClientConfig, ConnectionUri, CreateTodoRequest, SyncResponse, TodoItem, UpdateTodoRequest,
-    UserProfile, clamp_priority, normalize_server_url, now_ms, parse_priority_prefix,
+    BUILD_VERSION, ClientConfig, ConnectionUri, CreateTodoRequest, DEFAULT_PROXY_URL, GITHUB_REPO,
+    SyncResponse, TodoItem, UpdateTodoRequest, UserProfile, clamp_priority, is_newer_version,
+    lookup_checksum, normalize_server_url, now_ms, parse_priority_prefix,
 };
 
 #[derive(Debug, Parser)]
@@ -77,6 +81,15 @@ enum Command {
     },
     /// Stream real-time SSE events from the server
     Watch,
+    /// Check GitHub Releases and self-update the todoru CLI binary
+    Update {
+        /// Only check if a newer version is available without installing
+        #[arg(long)]
+        check: bool,
+        /// Optional HTTP/SOCKS proxy (tries proxy first, automatically falls back to direct)
+        #[arg(long, default_value = DEFAULT_PROXY_URL)]
+        proxy: String,
+    },
 }
 
 #[tokio::main]
@@ -318,6 +331,157 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Command::Update { check, proxy } => {
+            run_self_update(&proxy, check, json).await?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+async fn github_get_with_fallback(
+    proxy_raw: &str,
+    url: &str,
+) -> Result<reqwest::Response, Box<dyn std::error::Error>> {
+    let ua = format!("todoru-cli/{BUILD_VERSION}");
+    let proxy_clean = proxy_raw.trim();
+    if !proxy_clean.is_empty() {
+        let proxy_url = if proxy_clean.contains("://") {
+            proxy_clean.to_string()
+        } else {
+            format!("http://{proxy_clean}")
+        };
+        if let Ok(p) = Proxy::all(&proxy_url) {
+            if let Ok(c) = Client::builder()
+                .user_agent(&ua)
+                .proxy(p)
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(60))
+                .build()
+            {
+                if let Ok(r) = c
+                    .get(url)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() {
+                        return Ok(r);
+                    }
+                }
+            }
+        }
+    }
+
+    let direct = Client::builder()
+        .user_agent(&ua)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(60))
+        .build()?;
+    let resp = direct
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub HTTP {}", resp.status()).into());
+    }
+    Ok(resp)
+}
+
+async fn run_self_update(
+    proxy: &str,
+    check_only: bool,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let rel: GhRelease = github_get_with_fallback(proxy, &url).await?.json().await?;
+    let latest = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let newer = is_newer_version(BUILD_VERSION, &latest);
+
+    if check_only || !newer {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "current": BUILD_VERSION,
+                    "latest": latest,
+                    "update_available": newer
+                }))?
+            );
+        } else if newer {
+            println!("Update available: {BUILD_VERSION} -> {latest}");
+        } else {
+            println!("Up to date ({BUILD_VERSION}, latest: {latest})");
+        }
+        return Ok(());
+    }
+
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.starts_with("todoru-cli-windows-x86_64") && a.name.ends_with(".exe"))
+        .ok_or("no Windows CLI asset found in latest release")?;
+
+    let bytes = github_get_with_fallback(proxy, &asset.browser_download_url)
+        .await?
+        .bytes()
+        .await?;
+
+    if let Some(cs) = rel.assets.iter().find(|a| a.name == "checksums.txt") {
+        let cs_text = github_get_with_fallback(proxy, &cs.browser_download_url)
+            .await?
+            .text()
+            .await?;
+        if let Some(expected) = lookup_checksum(&cs_text, &asset.name) {
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let actual = hex::encode(hasher.finalize());
+            if actual != expected {
+                return Err("SHA-256 checksum mismatch".into());
+            }
+        }
+    }
+
+    let cur = std::env::current_exe()?;
+    let mut old_s = cur.as_os_str().to_os_string();
+    old_s.push(".old");
+    let old = PathBuf::from(old_s);
+    let mut new_s = cur.as_os_str().to_os_string();
+    new_s.push(".new");
+    let new_p = PathBuf::from(new_s);
+
+    std::fs::write(&new_p, &bytes)?;
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&cur, &old)?;
+    if let Err(e) = std::fs::rename(&new_p, &cur) {
+        let _ = std::fs::rename(&old, &cur);
+        return Err(e.into());
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "updated": true,
+                "from": BUILD_VERSION,
+                "to": latest
+            }))?
+        );
+    } else {
+        println!("Updated todoru CLI: {BUILD_VERSION} -> {latest}");
     }
     Ok(())
 }
