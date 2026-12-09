@@ -1,4 +1,4 @@
-name: Build todoru
+name: Build & Release todoru
 
 on:
   push:
@@ -74,16 +74,20 @@ jobs:
       - shell: pwsh
         run: |
           cargo build --release --bin todoru --bin todoru-desktop
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/todoru.exe "dist/todoru-cli-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
-          Copy-Item target/release/todoru-desktop.exe "dist/todoru-desktop-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
+          New-Item -ItemType Directory -Force -Path dist/desktop, dist/cli | Out-Null
+          Copy-Item target/release/todoru-desktop.exe "dist/desktop/todoru-desktop-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
+          Copy-Item target/release/todoru.exe "dist/cli/todoru-cli-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: todoru-windows-x86_64-${{ needs.version.outputs.version }}
-          path: dist/*.exe
+          name: todoru-desktop-windows-x86_64-${{ needs.version.outputs.version }}
+          path: dist/desktop/todoru-desktop-windows-x86_64-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: todoru-cli-windows-x86_64-${{ needs.version.outputs.version }}
+          path: dist/cli/todoru-cli-windows-x86_64-*.exe
 
   build-android:
-    name: Android APK (Zero-Chrome Widget)
+    name: Android APK (Signed Release)
     needs: version
     runs-on: ubuntu-latest
     env:
@@ -91,22 +95,88 @@ jobs:
       TODORU_BUILD_CODE: ${{ needs.version.outputs.code }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+      - name: Decode release keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/todoru-release.jks"
+            echo "path=${RUNNER_TEMP}/todoru-release.jks" >> "$GITHUB_OUTPUT"
+            echo "Release keystore decoded."
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secret configured; falling back to debug signing."
+          fi
       - name: Build release APK
         working-directory: android
+        env:
+          SIGNING_STORE_FILE: ${{ steps.keystore.outputs.path }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --no-daemon \
             -PbuildVersion="${TODORU_BUILD_VERSION}" \
             -PbuildCode="${TODORU_BUILD_CODE}"
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/app-release.apk "../dist/todoru-android-${TODORU_BUILD_VERSION}.apk"
+          APK_OUT="../dist/todoru-android-${TODORU_BUILD_VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+          # Verify signature on output APK
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_OUT"
+          fi
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/todoru-release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: todoru-android-${{ needs.version.outputs.version }}
           path: dist/todoru-android-*.apk
+
+  release:
+    name: Publish GitHub Release (Bare Assets)
+    needs: [version, rust-check, build-server-linux, build-desktop-windows, build-android]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VER: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+      - name: Collect 4 bare release assets
+        run: |
+          mkdir -p release-assets
+          cp "downloaded-artifacts/todoru-desktop-windows-x86_64-${VER}/todoru-desktop-windows-x86_64-${VER}.exe" release-assets/
+          cp "downloaded-artifacts/todoru-cli-windows-x86_64-${VER}/todoru-cli-windows-x86_64-${VER}.exe" release-assets/
+          cp "downloaded-artifacts/todoru-android-${VER}/todoru-android-${VER}.apk" release-assets/
+          cp "downloaded-artifacts/todoru-server-linux-x86_64-${VER}/todoru-server-linux-x86_64-${VER}" release-assets/
+          ls -lh release-assets/
+      - name: Create or update GitHub Release (Latest)
+        run: |
+          TAG="v${VER}"
+          NOTES="Automated release for commit ${GITHUB_SHA:0:7} (version \`${VER}\`)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "todoru ${TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "todoru ${TAG}" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest
+          fi
