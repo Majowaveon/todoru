@@ -182,6 +182,33 @@ impl LocalStore {
         let _ = conn.execute("DELETE FROM meta WHERE k = 'last_sync_ms'", []);
     }
 
+    /// Keep current non-deleted local todos and re-queue them with fresh UUIDs to merge into a newly imported account.
+    pub fn requeue_local_for_merge(&self) {
+        let existing = self.list_visible();
+        self.clear_all_todos();
+        let now = todoru_core::now_ms();
+        for mut item in existing {
+            let new_todo_id = todoru_core::new_id();
+            let was_done = item.done;
+            let comp_at = item.completed_at;
+            item.id = new_todo_id.clone();
+            item.updated_at = now;
+            self.upsert_todo(&item);
+            self.push_outbox(&OutboxOp::Create { item: item.clone() });
+            if was_done {
+                self.push_outbox(&OutboxOp::Update {
+                    id: new_todo_id,
+                    req: UpdateTodoRequest {
+                        done: Some(true),
+                        completed_at: Some(comp_at.or(Some(now))),
+                        updated_at: Some(now + 1),
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+
     pub fn push_outbox(&self, op: &OutboxOp) {
         if let Ok(json) = serde_json::to_string(op) {
             let conn = self.conn.lock().expect("store lock");

@@ -7,7 +7,7 @@ mod sync;
 use crate::platform::{
     WorkArea, acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard,
     get_cursor_pos, get_primary_work_area, is_autostart_enabled, is_lbutton_down,
-    is_outer_left_edge, is_outer_right_edge, list_monitors, monitor_at_point,
+    is_outer_left_edge, is_outer_right_edge, is_window_foreground, list_monitors, monitor_at_point,
     set_autostart_enabled,
 };
 use crate::store::{LocalStore, OutboxOp};
@@ -152,10 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|v| v == "1")
         .unwrap_or(false);
 
-    let needs_setup = cfg.is_none();
+    // Only open Settings automatically on launch if no token AND no built-in server to auto-bootstrap from
+    let needs_setup = cfg.is_none() && todoru_core::DEFAULT_SERVER_URL.is_empty();
     if let Some(c) = &cfg {
         app.set_cfg_uri(SharedString::from(c.connection_uri()));
-        app.set_cfg_ca_cert(SharedString::from(c.ca_cert.clone().unwrap_or_default()));
     }
 
     let dock = Rc::new(RefCell::new(DockState {
@@ -216,6 +216,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak_for_sync = app.as_weak();
     let store_for_sync = store.clone();
     let comp_for_sync = completing_ids.clone();
+    let weak_for_boot = app.as_weak();
     let sync_tx = spawn_sync_worker(
         store.clone(),
         cfg,
@@ -240,6 +241,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
         }),
+        Arc::new(move |new_cfg| {
+            let weak = weak_for_boot.clone();
+            let uri = new_cfg.connection_uri();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = weak.upgrade() {
+                    win.set_cfg_uri(SharedString::from(uri));
+                }
+            });
+        }),
     );
 
     // Re-apply geometry AFTER window creation when real HiDPI scale_factor() is available!
@@ -258,6 +268,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak_poll = app.as_weak();
     let dock_poll = dock.clone();
     let store_poll = store.clone();
+    let comp_poll = completing_ids.clone();
+    let sync_poll = sync_tx.clone();
     let status_tray_poll = mi_status_rc;
     let last_tray_synced = Rc::new(RefCell::new(None::<bool>));
     let last_scale = Rc::new(RefCell::new(app.window().scale_factor()));
@@ -302,6 +314,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if changed {
                 persist_dock_state(&store_poll, &st);
             }
+        }
+
+        // Check true OS foreground focus!
+        // When user clicks another app (Chrome / VS Code / Desktop), immediately commit any active
+        // inline edit, clear startup_hold, and stop letting stale internal Slint focus block auto-tuck!
+        let fg = is_window_foreground();
+        if !fg {
+            if !win.get_editing_id().is_empty() {
+                let eid = win.get_editing_id().to_string();
+                let etxt = win.get_editing_text().to_string();
+                commit_inline_edit(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, &eid, &etxt);
+            }
+            dock_poll.borrow_mut().startup_hold = false;
         }
 
         let Some((cx, cy)) = get_cursor_pos() else {
@@ -367,14 +392,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        // Stay open while pinned, dragging/resizing, or ANY text input is focused (including editing a todo or typing in Settings).
-        // Settings itself WILL auto-tuck when docked & mouse leaves unless you're actively typing in a field!
+        // Block auto-tuck ONLY when pinned, dragging/resizing, or actively focused in foreground input!
+        let actively_typing = fg && (win.get_any_input_focused() || !win.get_draft_text().is_empty());
         if st.pinned
             || st.startup_hold
             || st.drag.is_some()
             || st.resize.is_some()
-            || win.get_any_input_focused()
-            || !win.get_draft_text().is_empty()
+            || actively_typing
         {
             st.leave_since = None;
             return;
@@ -702,13 +726,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Inline multi-line edit (single click expands & edits)
+    // Inline multi-line edit (single click expands & edits; clicking another row commits previous first)
     {
         let weak = app.as_weak();
+        let store = store.clone();
         let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let sync_tx = sync_tx.clone();
         app.on_start_edit(move |id, title| {
             if let Some(win) = weak.upgrade() {
-                let lines = title.as_str().lines().count().max(1) as i32;
+                let prev_id = win.get_editing_id().to_string();
+                if !prev_id.is_empty() && prev_id != id.as_str() {
+                    let prev_txt = win.get_editing_text().to_string();
+                    commit_inline_edit(&win, &store, &dock, &comp, &sync_tx, &prev_id, &prev_txt);
+                }
+                let lines = title.as_str().split('\n').count().max(1) as i32;
                 win.set_editing_id(id);
                 win.set_editing_text(title);
                 win.set_editing_lines(lines);
@@ -718,10 +750,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_commit_active_edit(move || {
+            if let Some(win) = weak.upgrade() {
+                let eid = win.get_editing_id().to_string();
+                if !eid.is_empty() {
+                    let etxt = win.get_editing_text().to_string();
+                    commit_inline_edit(&win, &store, &dock, &comp, &sync_tx, &eid, &etxt);
+                }
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
         let dock = dock.clone();
         app.on_editing_text_changed(move |text| {
             if let Some(win) = weak.upgrade() {
-                let lines = (text.as_str().split('\n').count()).max(1) as i32;
+                let lines = text.as_str().split('\n').count().max(1) as i32;
                 if win.get_editing_lines() != lines {
                     win.set_editing_lines(lines);
                     apply_window_geometry(&win, &dock);
@@ -748,46 +796,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let comp = completing_ids.clone();
         let sync_tx = sync_tx.clone();
         app.on_commit_edit(move |id, text| {
-            let trimmed = text.trim().to_string();
             if let Some(win) = weak.upgrade() {
-                win.set_editing_id(SharedString::new());
-                win.set_editing_text(SharedString::new());
-                win.set_editing_lines(1);
-            }
-            if trimmed.is_empty() {
-                if let Some(win) = weak.upgrade() {
-                    apply_window_geometry(&win, &dock);
-                }
-                return;
-            }
-            if let Some(mut item) = store.get_todo(id.as_str()) {
-                item.title = trimmed.clone();
-                item.updated_at = now_ms().max(item.updated_at + 1);
-                store.upsert_todo(&item);
-                store.push_outbox(&OutboxOp::Update {
-                    id: item.id,
-                    req: UpdateTodoRequest {
-                        title: Some(trimmed),
-                        updated_at: Some(item.updated_at),
-                        ..Default::default()
-                    },
-                });
-                let _ = sync_tx.send(SyncCommand::FlushAndSync);
-                if let Some(win) = weak.upgrade() {
-                    refresh_ui(&win, &store, &dock, &comp);
-                }
+                commit_inline_edit(
+                    &win,
+                    &store,
+                    &dock,
+                    &comp,
+                    &sync_tx,
+                    id.as_str(),
+                    text.as_str(),
+                );
             }
         });
     }
 
-    // Settings: Import Token
+    // Settings: Import Token (with option to clear or merge current local todos; default clear)
     {
         let weak = app.as_weak();
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
         let sync_tx = sync_tx.clone();
-        app.on_save_config(move |raw_uri, raw_ca| {
+        app.on_save_config(move |raw_uri, clear_local| {
             let Some(win) = weak.upgrade() else {
                 return;
             };
@@ -795,24 +825,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 win.set_cfg_error(true);
                 return;
             };
-            let ca_cert = {
-                let t = raw_ca.trim();
-                if t.is_empty() {
-                    None
-                } else {
-                    Some(t.to_string())
-                }
-            };
             let new_cfg = ClientConfig {
                 server_url: parsed.server_url,
                 token: parsed.token,
-                ca_cert,
+                ca_cert: None,
             };
             if new_cfg.save().is_err() {
                 win.set_cfg_error(true);
                 return;
             }
-            store.clear_all_todos();
+            if clear_local {
+                store.clear_all_todos();
+            } else {
+                store.requeue_local_for_merge();
+            }
             let _ = sync_tx.send(SyncCommand::ReloadConfig(new_cfg));
             win.set_cfg_error(false);
             win.set_cfg_saved_flash(true);
@@ -1047,6 +1073,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn commit_inline_edit(
+    win: &AppWindow,
+    store: &LocalStore,
+    dock: &Rc<RefCell<DockState>>,
+    comp: &Arc<Mutex<HashSet<String>>>,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+    id: &str,
+    text: &str,
+) {
+    let trimmed = text.trim().to_string();
+    win.set_editing_id(SharedString::new());
+    win.set_editing_text(SharedString::new());
+    win.set_editing_lines(1);
+
+    if trimmed.is_empty() {
+        apply_window_geometry(win, dock);
+        return;
+    }
+    if let Some(mut item) = store.get_todo(id) {
+        if item.title != trimmed {
+            item.title = trimmed.clone();
+            item.updated_at = now_ms().max(item.updated_at + 1);
+            store.upsert_todo(&item);
+            store.push_outbox(&OutboxOp::Update {
+                id: item.id,
+                req: UpdateTodoRequest {
+                    title: Some(trimmed),
+                    updated_at: Some(item.updated_at),
+                    ..Default::default()
+                },
+            });
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+        }
+        refresh_ui(win, store, dock, comp);
+    } else {
+        apply_window_geometry(win, dock);
+    }
+}
+
 fn persist_dock_state(store: &LocalStore, st: &DockState) {
     store.set_meta("dock_edge", st.edge.as_str());
     store.set_meta("win_x_phys", &st.win_x_phys.to_string());
@@ -1188,13 +1253,13 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        252.0f32.max(st.custom_height_logical.unwrap_or(0.0))
+        228.0f32.max(st.custom_height_logical.unwrap_or(0.0))
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {
         let active_n = app.get_active_items().row_count() as f32;
-        let edit_extra = if !app.get_editing_id().is_empty() {
-            ((app.get_editing_lines() as f32 * 20.0 + 14.0).clamp(36.0, 148.0) - 32.0).max(0.0)
+        let edit_extra = if !app.get_editing_id().is_empty() && app.get_editing_lines() > 1 {
+            ((app.get_editing_lines() as f32 * 20.0 + 14.0).clamp(32.0, 148.0) - 32.0).max(0.0)
         } else {
             0.0
         };

@@ -121,6 +121,38 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().remove("last_sync_ms").apply()
     }
 
+    fun requeueLocalForMerge() {
+        val existing = queryTodos("deleted = 0")
+        clearTodos()
+        val now = System.currentTimeMillis()
+        for (old in existing) {
+            val freshId = UUID.randomUUID().toString()
+            val item = old.copy(id = freshId, updatedAt = now)
+            upsertTodo(item)
+            pushOutbox(
+                "create",
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("priority", item.priority)
+                    put("sort_order", item.sortOrder)
+                    put("updated_at", item.updatedAt)
+                }
+            )
+            if (item.done) {
+                pushOutbox(
+                    "update",
+                    JSONObject().apply {
+                        put("id", item.id)
+                        put("done", true)
+                        put("completed_at", item.completedAt ?: now)
+                        put("updated_at", now + 1)
+                    }
+                )
+            }
+        }
+    }
+
     fun listActive(): List<TodoItem> = queryTodos("deleted = 0 AND done = 0")
 
     fun listCompleted(): List<TodoItem> = queryTodos("deleted = 0 AND done = 1")

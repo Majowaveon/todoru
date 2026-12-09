@@ -4,13 +4,18 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::time::Duration;
-use todoru_core::{CreateTodoRequest, SseEvent, SyncResponse, UpdateTodoRequest, UserProfile, now_ms};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use todoru_core::{
+    BootstrapRequest, BootstrapResponse, CreateTodoRequest, SseEvent, SyncResponse,
+    UpdateTodoRequest, UserProfile, new_id, now_ms,
+};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 use tower_http::cors::{Any, CorsLayer};
@@ -19,6 +24,7 @@ use tower_http::cors::{Any, CorsLayer};
 pub struct AppState {
     pub db: Database,
     pub hub: EventHub,
+    pub bootstrap_limiter: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +82,7 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/api/bootstrap", post(bootstrap))
         .route("/api/me", get(me))
         .route("/api/todos", get(list_todos).post(create_todo))
         .route("/api/todos/{id}", patch(update_todo).delete(delete_todo))
@@ -86,6 +93,51 @@ pub fn router(state: AppState) -> Router {
 
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "service": "todoru" }))
+}
+
+async fn bootstrap(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<BootstrapRequest>>,
+) -> Result<(StatusCode, Json<BootstrapResponse>), ApiError> {
+    // Simple per-IP rate limit: max 12 fresh accounts per hour
+    let ip_key = headers
+        .get("x-real-ip")
+        .or_else(|| headers.get("x-forwarded-for"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("local").trim().to_string())
+        .unwrap_or_else(|| "local".to_string());
+
+    {
+        let mut map = state.bootstrap_limiter.lock().expect("limiter lock");
+        let now = Instant::now();
+        let entry = map.entry(ip_key).or_default();
+        entry.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+        if entry.len() >= 12 {
+            return Err(ApiError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                message: "too many bootstrap requests, try again later".into(),
+            });
+        }
+        entry.push(now);
+    }
+
+    let label = body
+        .and_then(|b| b.0.label)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    let short_id: String = new_id().chars().filter(|c| *c != '-').rev().take(8).collect();
+    let username = format!("u_{short_id}");
+    let (user_id, _token_id, raw_token) = state.db.create_user(&username, None, &label)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(BootstrapResponse {
+            user_id,
+            name: username,
+            token: raw_token,
+        }),
+    ))
 }
 
 fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<UserProfile, ApiError> {
@@ -223,6 +275,7 @@ mod tests {
         let app = router(AppState {
             db,
             hub: EventHub::new(),
+            bootstrap_limiter: Arc::new(Mutex::new(HashMap::new())),
         });
 
         // Create item for A

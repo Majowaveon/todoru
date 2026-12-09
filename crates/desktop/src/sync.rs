@@ -3,7 +3,10 @@ use futures_util::StreamExt;
 use reqwest::{Certificate, Client};
 use std::sync::Arc;
 use std::time::Duration;
-use todoru_core::{ClientConfig, CreateTodoRequest, SseEvent, SyncResponse, TodoItem};
+use todoru_core::{
+    BootstrapRequest, BootstrapResponse, ClientConfig, CreateTodoRequest, DEFAULT_SERVER_URL,
+    SseEvent, SyncResponse, TodoItem,
+};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -22,6 +25,7 @@ pub fn spawn_sync_worker(
     store: LocalStore,
     initial_cfg: Option<ClientConfig>,
     on_change: Arc<dyn Fn(SyncStatus) + Send + Sync>,
+    on_bootstrapped: Arc<dyn Fn(ClientConfig) + Send + Sync>,
 ) -> mpsc::UnboundedSender<SyncCommand> {
     let (tx, mut rx) = mpsc::unbounded_channel::<SyncCommand>();
 
@@ -37,6 +41,36 @@ pub fn spawn_sync_worker(
 
             loop {
                 let Some(cfg) = cfg_opt.clone() else {
+                    if !DEFAULT_SERVER_URL.is_empty() {
+                        on_change(SyncStatus::Unsynced("正在自动申请初始 Token...".into()));
+                        match bootstrap_account(DEFAULT_SERVER_URL).await {
+                            Ok(new_cfg) => {
+                                let _ = new_cfg.save();
+                                on_bootstrapped(new_cfg.clone());
+                                cfg_opt = Some(new_cfg);
+                                backoff_secs = 2;
+                                continue;
+                            }
+                            Err(reason) => {
+                                on_change(SyncStatus::Unsynced(reason));
+                                tokio::select! {
+                                    cmd = rx.recv() => match cmd {
+                                        Some(SyncCommand::ReloadConfig(new_cfg)) => {
+                                            cfg_opt = Some(new_cfg);
+                                            backoff_secs = 2;
+                                        }
+                                        Some(SyncCommand::FlushAndSync) => {}
+                                        None => break,
+                                    },
+                                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                                        backoff_secs = (backoff_secs * 2).min(30);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
                     on_change(SyncStatus::Unsynced("未配置 Token".into()));
                     match rx.recv().await {
                         Some(SyncCommand::ReloadConfig(new_cfg)) => {
@@ -161,6 +195,35 @@ pub fn spawn_sync_worker(
     });
 
     tx
+}
+
+async fn bootstrap_account(server_url: &str) -> Result<ClientConfig, String> {
+    let dummy = ClientConfig {
+        server_url: server_url.to_string(),
+        token: String::new(),
+        ca_cert: None,
+    };
+    let client = build_client(&dummy)?;
+    let resp = client
+        .post(format!("{}/api/bootstrap", server_url.trim_end_matches('/')))
+        .json(&BootstrapRequest {
+            label: Some("desktop".to_string()),
+        })
+        .send()
+        .await
+        .map_err(|e| net_err_reason(&e))?;
+    if !resp.status().is_success() {
+        return Err(http_err_reason(resp.status().as_u16()));
+    }
+    let data = resp
+        .json::<BootstrapResponse>()
+        .await
+        .map_err(|_| "服务器返回数据格式异常".to_string())?;
+    Ok(ClientConfig {
+        server_url: server_url.trim_end_matches('/').to_string(),
+        token: data.token,
+        ca_cert: None,
+    })
 }
 
 fn build_client(cfg: &ClientConfig) -> Result<Client, String> {

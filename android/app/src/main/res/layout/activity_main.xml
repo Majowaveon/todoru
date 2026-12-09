@@ -102,6 +102,16 @@
                 android:textColorHint="#44E6E8EC"
                 android:textSize="12sp" />
 
+            <CheckBox
+                android:id="@+id/chk_clear_on_import"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:checked="true"
+                android:text="导入时清空当前待办"
+                android:textColor="#FFA8B1C0"
+                android:textSize="12sp" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="36dp"
@@ -166,30 +176,10 @@
             </LinearLayout>
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="额外自定义 CA 证书 PEM（已内置默认私签 CA，一般留空）"
-                android:textColor="#FF6B7382"
-                android:textSize="10sp" />
-
-            <EditText
-                android:id="@+id/input_ca_pem"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="4dp"
-                android:background="#0DFFFFFF"
-                android:gravity="top|start"
-                android:inputType="textMultiLine"
-                android:padding="6dp"
-                android:textColor="#AA9AA3B2"
-                android:textSize="10sp" />
-
-            <TextView
                 android:id="@+id/txt_version"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:gravity="end"
                 android:textColor="#55E6E8EC"
                 android:textSize="10sp" />

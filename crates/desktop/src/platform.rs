@@ -84,10 +84,11 @@ mod imp {
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST,
+        EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
+        GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
         SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WS_EX_APPWINDOW,
         WS_EX_TOOLWINDOW,
@@ -190,10 +191,49 @@ mod imp {
         unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
     }
 
+    /// True if the OS foreground window belongs to this process.
+    pub fn is_window_foreground() -> bool {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+            fg_pid == GetCurrentProcessId()
+        }
+    }
+
+    unsafe extern "system" fn find_own_hwnd_proc(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        data: LPARAM,
+    ) -> BOOL {
+        unsafe {
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == GetCurrentProcessId()
+                && IsWindowVisible(hwnd) != 0
+                && GetWindow(hwnd, GW_OWNER).is_null()
+            {
+                let out = &mut *(data as *mut windows_sys::Win32::Foundation::HWND);
+                *out = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
     pub fn apply_tool_window_style(title: &str) {
         let wide = to_wide(title);
         unsafe {
-            let hwnd = FindWindowW(ptr::null(), wide.as_ptr());
+            let mut hwnd: windows_sys::Win32::Foundation::HWND = ptr::null_mut();
+            EnumWindows(
+                Some(find_own_hwnd_proc),
+                (&mut hwnd as *mut windows_sys::Win32::Foundation::HWND) as LPARAM,
+            );
+            if hwnd.is_null() {
+                hwnd = FindWindowW(ptr::null(), wide.as_ptr());
+            }
             if hwnd.is_null() {
                 return;
             }
@@ -329,6 +369,10 @@ mod imp {
         false
     }
 
+    pub fn is_window_foreground() -> bool {
+        true
+    }
+
     pub fn apply_tool_window_style(_title: &str) {}
 
     pub fn copy_text_to_clipboard(_text: &str) -> bool {
@@ -346,6 +390,6 @@ mod imp {
 
 pub use imp::{
     acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos,
-    get_primary_work_area, is_autostart_enabled, is_lbutton_down, list_monitors,
-    set_autostart_enabled,
+    get_primary_work_area, is_autostart_enabled, is_lbutton_down, is_window_foreground,
+    list_monitors, set_autostart_enabled,
 };

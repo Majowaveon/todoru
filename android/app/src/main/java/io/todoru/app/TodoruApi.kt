@@ -34,6 +34,51 @@ object TodoruApi {
         }
     }
 
+    fun defaultServerUrl(context: Context): String {
+        return try {
+            context.resources.openRawResource(R.raw.default_server_url)
+                .bufferedReader().use { it.readText() }.trim().trimEnd('/')
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun bootstrapIfNeeded(context: Context, store: TodoruStore): SyncResult? {
+        if (store.loadConfig() != null) return null
+        val server = defaultServerUrl(context)
+        if (server.isEmpty()) {
+            store.setSyncStatus(false, "未配置 Token")
+            return SyncResult(false, "未配置 Token")
+        }
+        return try {
+            val client = buildClient(context, "")
+            val body = JSONObject().apply { put("label", "android") }.toString()
+            val req = Request.Builder()
+                .url("$server/api/bootstrap")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = httpErr(resp.code)
+                    store.setSyncStatus(false, err)
+                    return SyncResult(false, err)
+                }
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val token = json.optString("token").trim()
+                if (token.isEmpty()) {
+                    store.setSyncStatus(false, "服务器返回异常")
+                    return SyncResult(false, "服务器返回异常")
+                }
+                store.saveConfig(ConnectionConfig(server, token, ""))
+                null
+            }
+        } catch (e: Exception) {
+            val msg = friendlyError(e)
+            store.setSyncStatus(false, msg)
+            SyncResult(false, msg)
+        }
+    }
+
     /**
      * Combines System default CAs + build-time embedded CA + optional user CA PEM.
      * Always enforces full strict TLS verification.
@@ -88,6 +133,8 @@ object TodoruApi {
     }
 
     fun syncAll(context: Context, store: TodoruStore): SyncResult {
+        val bootErr = bootstrapIfNeeded(context, store)
+        if (bootErr != null) return bootErr
         val cfg = store.loadConfig() ?: run {
             store.setSyncStatus(false, "未配置 Token")
             return SyncResult(false, "未配置 Token")

@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ListView
@@ -56,7 +57,7 @@ class MainActivity : Activity() {
         val input = findViewById<EditText>(R.id.main_input)
         val settingsPanel = findViewById<View>(R.id.panel_settings)
         val uriInput = findViewById<EditText>(R.id.input_uri)
-        val caInput = findViewById<EditText>(R.id.input_ca_pem)
+        val clearOnImportChk = findViewById<CheckBox>(R.id.chk_clear_on_import)
         val toggleCompletedBtn = findViewById<TextView>(R.id.btn_toggle_completed)
         val copyBtn = findViewById<TextView>(R.id.btn_copy_uri)
         val saveBtn = findViewById<TextView>(R.id.btn_save_settings)
@@ -75,9 +76,10 @@ class MainActivity : Activity() {
 
         store.loadConfig()?.let { cfg ->
             uriInput.setText(cfg.uri())
-            caInput.setText(cfg.caPem)
         } ?: run {
-            settingsPanel.visibility = View.VISIBLE
+            if (TodoruApi.defaultServerUrl(this).isEmpty()) {
+                settingsPanel.visibility = View.VISIBLE
+            }
         }
 
         findViewById<View>(R.id.btn_main_settings).setOnClickListener {
@@ -112,10 +114,14 @@ class MainActivity : Activity() {
                 ConnectionConfig(
                     serverUrl = parsed.first,
                     token = parsed.second,
-                    caPem = caInput.text?.toString().orEmpty()
+                    caPem = ""
                 )
             )
-            store.clearTodos()
+            if (clearOnImportChk.isChecked) {
+                store.clearTodos()
+            } else {
+                store.requeueLocalForMerge()
+            }
             saveBtn.text = "已保存 ✓"
             saveBtn.postDelayed({ saveBtn.text = "导入并连接" }, 1200)
             render()
@@ -228,6 +234,12 @@ class MainActivity : Activity() {
         scope.launch {
             withContext(Dispatchers.IO) {
                 TodoruApi.syncAll(this@MainActivity, store)
+            }
+            store.loadConfig()?.let { cfg ->
+                val uriInput = findViewById<EditText>(R.id.input_uri)
+                if (uriInput.text.isNullOrBlank()) {
+                    uriInput.setText(cfg.uri())
+                }
             }
             updateSyncBanner()
             render()

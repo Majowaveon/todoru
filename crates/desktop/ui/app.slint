@@ -29,16 +29,16 @@ export component AppWindow inherits Window {
     in-out property <string> editing-text: "";
     in-out property <int> editing-lines: 1;
     in-out property <string> cfg-uri: "";
-    in-out property <string> cfg-ca-cert: "";
     in-out property <bool> cfg-error: false;
     in-out property <bool> cfg-saved-flash: false;
     in-out property <bool> copied-flash: false;
+    in-out property <bool> import-clear-local: true;
     in-out property <bool> autostart: false;
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
-    // True whenever any text input (quick-add, inline todo edit, or settings fields) has focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || cfg-ca-input.has-focus || (root.editing-id != "");
+    // True whenever any text input (quick-add, inline todo edit, or token input) has internal focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || (root.editing-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -54,8 +54,9 @@ export component AppWindow inherits Window {
     callback start-edit(string, string);
     callback editing-text-changed(string);
     callback commit-edit(string, string);
+    callback commit-active-edit();
     callback cancel-edit();
-    callback save-config(string, string);
+    callback save-config(string, bool);
     callback copy-uri();
     callback toggle-autostart();
     callback drag-start();
@@ -150,6 +151,7 @@ export component AppWindow inherits Window {
 
                         pointer-event(ev) => {
                             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                root.commit-active-edit();
                                 self.dragging = true;
                                 root.drag-start();
                             } else if (ev.kind == PointerEventKind.up) {
@@ -316,33 +318,56 @@ export component AppWindow inherits Window {
                                 color: #E6E8EC;
                                 text <=> root.cfg-uri;
                                 single-line: true;
-                                accepted => { root.save-config(root.cfg-uri, root.cfg-ca-cert); }
+                                accepted => { root.save-config(root.cfg-uri, root.import-clear-local); }
                             }
                         }
+                    }
 
-                        Text {
-                            text: "额外 CA 证书路径 (已内置，通常留空)";
-                            font-size: 10px;
-                            color: #7A8394;
-                        }
+                    // Toggle: whether to clear current local todos on import (default ON)
+                    clear-import-row := TouchArea {
+                        height: 24px;
+                        clicked => { root.import-clear-local = !root.import-clear-local; }
 
                         Rectangle {
-                            height: 26px;
-                            border-radius: 6px;
-                            background: #FFFFFF08;
-                            border-width: 1px;
-                            border-color: #FFFFFF14;
+                            width: 100%;
+                            height: 100%;
+                            border-radius: 5px;
+                            background: clear-import-row.has-hover ? #FFFFFF0A : transparent;
 
-                            cfg-ca-input := TextInput {
-                                x: 8px;
-                                y: 3px;
-                                width: parent.width - 16px;
-                                height: 20px;
-                                font-size: 11px;
-                                color: #A8B1C0;
-                                text <=> root.cfg-ca-cert;
-                                single-line: true;
-                                accepted => { root.save-config(root.cfg-uri, root.cfg-ca-cert); }
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                spacing: 7px;
+
+                                Rectangle {
+                                    width: 14px;
+                                    height: 14px;
+                                    y: 5px;
+                                    border-radius: 3px;
+                                    border-width: 1.3px;
+                                    border-color: root.import-clear-local ? #3FB950 : #FFFFFF44;
+                                    background: root.import-clear-local ? #3FB950 : transparent;
+
+                                    if root.import-clear-local: Path {
+                                        x: 2px;
+                                        y: 2px;
+                                        width: 10px;
+                                        height: 10px;
+                                        viewbox-width: 12;
+                                        viewbox-height: 12;
+                                        stroke: #14161A;
+                                        stroke-width: 1.8px;
+                                        commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "导入时清空当前待办";
+                                    font-size: 11px;
+                                    color: #A8B1C0;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
@@ -377,7 +402,7 @@ export component AppWindow inherits Window {
                         save-btn := TouchArea {
                             horizontal-stretch: 1;
                             height: 100%;
-                            clicked => { root.save-config(root.cfg-uri, root.cfg-ca-cert); }
+                            clicked => { root.save-config(root.cfg-uri, root.import-clear-local); }
 
                             Rectangle {
                                 width: 100%;
@@ -454,18 +479,24 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     content-height: list-col.preferred-height;
 
+                    // Clicking blank empty space inside the list commits any active inline edit
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.commit-active-edit(); }
+                        moved => { root.panel-pointer-moved(); }
+                    }
+
                     list-col := VerticalLayout {
                         width: parent.width;
                         spacing: 1px;
 
-                        // Active tasks (SINGLE-CLICK text to expand & edit multi-line!)
+                        // Active tasks (SINGLE-CLICK text to expand & edit multi-line; ZERO vertical text jump!)
                         for item in root.active-items: row := Rectangle {
                             property <bool> is-editing: root.editing-id == item.id;
-                            height: is-editing ? max(36px, min(148px, root.editing-lines * 20px + 14px)) : 32px;
+                            height: (is-editing && root.editing-lines > 1) ? min(148px, root.editing-lines * 20px + 14px) : 32px;
                             border-radius: 6px;
-                            background: is-editing ? #FFFFFF14 : (row-touch.has-hover ? #FFFFFF0D : transparent);
-                            border-width: is-editing ? 1px : 0px;
-                            border-color: #FFFFFF22;
+                            background: is-editing ? #FFFFFF16 : (row-touch.has-hover ? #FFFFFF0D : transparent);
 
                             row-touch := TouchArea {
                                 width: 100%;
@@ -484,7 +515,10 @@ export component AppWindow inherits Window {
                                 prio-touch := TouchArea {
                                     width: 8px;
                                     height: 100%;
-                                    clicked => { root.cycle-priority(item.id); }
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.cycle-priority(item.id);
+                                    }
                                     moved => { root.panel-pointer-moved(); }
 
                                     Rectangle {
@@ -503,7 +537,10 @@ export component AppWindow inherits Window {
                                 chk-touch := TouchArea {
                                     width: 20px;
                                     height: 100%;
-                                    clicked => { root.complete-item(item.id); }
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.complete-item(item.id);
+                                    }
                                     moved => { root.panel-pointer-moved(); }
 
                                     Rectangle {
@@ -531,7 +568,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                // Task body: single-click to expand & edit (Shift+Enter newline, Enter save)
+                                // Task body: single-click to expand & edit (aligned at exact same baseline — zero jump!)
                                 Rectangle {
                                     horizontal-stretch: 1;
                                     height: 100%;
@@ -549,16 +586,18 @@ export component AppWindow inherits Window {
                                             reject
                                         }
 
-                                        TextInput {
+                                        edit-input := TextInput {
                                             x: 0px;
-                                            y: 6px;
+                                            y: root.editing-lines > 1 ? 7px : 0px;
                                             width: parent.width;
-                                            height: parent.height - 12px;
+                                            height: root.editing-lines > 1 ? (parent.height - 14px) : parent.height;
+                                            vertical-alignment: root.editing-lines > 1 ? top : center;
                                             font-size: 13px;
                                             color: #FFFFFF;
                                             text <=> root.editing-text;
                                             single-line: false;
                                             wrap: word-wrap;
+                                            init => { self.focus(); }
                                             edited => { root.editing-text-changed(self.text); }
                                         }
                                     }
@@ -585,7 +624,10 @@ export component AppWindow inherits Window {
                                 del-touch := TouchArea {
                                     width: 22px;
                                     height: 100%;
-                                    clicked => { root.delete-item(item.id); }
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.delete-item(item.id);
+                                    }
                                     moved => { root.panel-pointer-moved(); }
 
                                     if row-touch.has-hover || del-touch.has-hover || is-editing: Path {
@@ -805,6 +847,11 @@ export component AppWindow inherits Window {
                             text <=> root.draft-text;
                             single-line: false;
                             wrap: word-wrap;
+                            changed has-focus => {
+                                if (self.has-focus) {
+                                    root.commit-active-edit();
+                                }
+                            }
                         }
                     }
                 }

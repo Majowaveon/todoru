@@ -93,6 +93,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = AppState {
                 db,
                 hub: EventHub::new(),
+                bootstrap_limiter: std::sync::Arc::new(std::sync::Mutex::new(
+                    std::collections::HashMap::new(),
+                )),
             };
             let app = api::router(state);
             let listener = tokio::net::TcpListener::bind(addr).await?;

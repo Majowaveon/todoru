@@ -3,13 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Generate res/raw/embedded_ca.pem from env var TODORU_EMBEDDED_CA_PEM (empty if unset)
+// Generate res/raw/embedded_ca.pem & default_server_url.txt from env vars (empty if unset)
 val embeddedCaFile = file("src/main/res/raw/embedded_ca.pem")
+val defaultServerFile = file("src/main/res/raw/default_server_url.txt")
 val generateEmbeddedCa = tasks.register("generateEmbeddedCa") {
     doLast {
         embeddedCaFile.parentFile.mkdirs()
-        val pem = System.getenv("TODORU_EMBEDDED_CA_PEM")?.trim().orEmpty()
-        embeddedCaFile.writeText(pem)
+        embeddedCaFile.writeText(System.getenv("TODORU_EMBEDDED_CA_PEM")?.trim().orEmpty())
+        defaultServerFile.writeText(
+            System.getenv("TODORU_DEFAULT_SERVER_URL")?.trim()?.trimEnd('/').orEmpty()
+        )
     }
 }
 
