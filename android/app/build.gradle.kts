@@ -3,6 +3,22 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Generate res/raw/embedded_ca.pem from env var TODORU_EMBEDDED_CA_PEM (empty if unset)
+val embeddedCaFile = file("src/main/res/raw/embedded_ca.pem")
+val generateEmbeddedCa = tasks.register("generateEmbeddedCa") {
+    doLast {
+        embeddedCaFile.parentFile.mkdirs()
+        val pem = System.getenv("TODORU_EMBEDDED_CA_PEM")?.trim().orEmpty()
+        embeddedCaFile.writeText(pem)
+    }
+}
+
+tasks.configureEach {
+    if (name == "preBuild") {
+        dependsOn(generateEmbeddedCa)
+    }
+}
+
 android {
     namespace = "io.todoru.app"
     compileSdk = 35

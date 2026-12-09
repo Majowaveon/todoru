@@ -33,7 +33,10 @@ private class TodoruWidgetFactory(private val context: Context) :
         if (position !in items.indices) return rv
         val item = items[position]
 
-        rv.setTextViewText(R.id.widget_item_title, item.title)
+        val preview = item.title.substringBefore('\n').let { first ->
+            if (item.title.contains('\n')) "${first.trimEnd()} ···" else item.title
+        }
+        rv.setTextViewText(R.id.widget_item_title, preview)
         rv.setImageViewResource(R.id.widget_item_check, R.drawable.ic_checkbox_unchecked)
 
         val prioColor = when (item.priority) {

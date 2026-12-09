@@ -167,6 +167,11 @@ fn build_client(cfg: &ClientConfig) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent(format!("todoru-desktop/{}", todoru_core::BUILD_VERSION))
         .connect_timeout(Duration::from_secs(8));
+    if !todoru_core::EMBEDDED_CA_PEM.trim().is_empty() {
+        if let Ok(cert) = Certificate::from_pem(todoru_core::EMBEDDED_CA_PEM.as_bytes()) {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
     if let Some(ca_path) = &cfg.ca_cert {
         if !ca_path.trim().is_empty() {
             let pem = std::fs::read(ca_path.trim()).map_err(|_| "找不到 CA 证书文件".to_string())?;

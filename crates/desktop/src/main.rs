@@ -5,8 +5,10 @@ mod store;
 mod sync;
 
 use crate::platform::{
-    apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos, get_work_area,
-    is_autostart_enabled, set_autostart_enabled,
+    WorkArea, acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard,
+    get_cursor_pos, get_primary_work_area, is_autostart_enabled, is_lbutton_down,
+    is_outer_left_edge, is_outer_right_edge, list_monitors, monitor_at_point,
+    set_autostart_enabled,
 };
 use crate::store::{LocalStore, OutboxOp};
 use crate::sync::{SyncCommand, SyncStatus, spawn_sync_worker};
@@ -20,7 +22,7 @@ use slint::{
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use todoru_core::{
     BUILD_VERSION, ClientConfig, ConnectionUri, TodoItem, UpdateTodoRequest, new_id, now_ms,
@@ -37,10 +39,10 @@ const DEFAULT_W: f32 = 288.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 640.0;
 const MIN_H: f32 = 120.0;
-const SNAP_THRESHOLD_LOGICAL: f32 = 26.0;
+/// Generous magnetic snap range on OUTER monitor edges only (never traps between dual monitors).
+const SNAP_THRESHOLD_LOGICAL: f32 = 42.0;
 const HOVER_OPEN_MS: u64 = 120;
 const LEAVE_CLOSE_MS: u64 = 350;
-const COMPLETE_ANIM_MS: u64 = 650;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DockEdge {
@@ -88,7 +90,6 @@ struct DockState {
     win_x_phys: i32,
     win_y_phys: i32,
     width_logical: f32,
-    /// When Some, user manually resized height; when None, auto-fits content up to 50% screen height.
     custom_height_logical: Option<f32>,
     tucked: bool,
     pinned: bool,
@@ -100,22 +101,24 @@ struct DockState {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Prevent accidental duplicate instances
+    if !acquire_single_instance() {
+        return Ok(());
+    }
+
     let store = LocalStore::open_default()?;
     let cfg = ClientConfig::load().ok().flatten();
 
     let app = AppWindow::new()?;
-    let work = get_work_area();
-    let scale = app.window().scale_factor().max(1.0);
+    let monitors = list_monitors();
+    let primary = get_primary_work_area();
 
     let saved_edge = store
         .get_meta("dock_edge")
         .map(|s| DockEdge::from_str(&s))
-        .unwrap_or_else(|| {
-            // Backwards compatibility with older dock_right key
-            match store.get_meta("dock_right").as_deref() {
-                Some("0") => DockEdge::Left,
-                _ => DockEdge::Right,
-            }
+        .unwrap_or_else(|| match store.get_meta("dock_right").as_deref() {
+            Some("0") => DockEdge::Left,
+            _ => DockEdge::Right,
         });
 
     let saved_w: f32 = store
@@ -129,17 +132,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse().ok())
         .filter(|h: &f32| *h >= MIN_H);
 
-    let default_x = work.left + work.width - (saved_w * scale).round() as i32 - (6.0 * scale).round() as i32;
     let saved_x: i32 = store
         .get_meta("win_x_phys")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(default_x);
+        .unwrap_or(primary.right() - 420);
 
     let saved_y: i32 = store
         .get_meta("win_y_phys")
         .or_else(|| store.get_meta("dock_y_phys"))
         .and_then(|v| v.parse().ok())
-        .unwrap_or(work.top + (work.height as f32 * 0.20) as i32);
+        .unwrap_or(primary.top + (primary.height as f32 * 0.18) as i32);
+
+    // Ensure saved coordinates land on an existing monitor (in case an external screen was unplugged)
+    let start_mon = monitor_at_point(saved_x, saved_y, &monitors);
+    let clamped_start_y = saved_y.clamp(start_mon.top + 8, (start_mon.bottom() - 260).max(start_mon.top + 8));
 
     let saved_pinned = store
         .get_meta("pinned")
@@ -155,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dock = Rc::new(RefCell::new(DockState {
         edge: saved_edge,
         win_x_phys: saved_x,
-        win_y_phys: saved_y,
+        win_y_phys: clamped_start_y,
         width_logical: saved_w,
         custom_height_logical: saved_custom_h,
         tucked: false,
@@ -167,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resize: None,
     }));
 
-    let completing_ids: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
+    let completing_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
 
     app.set_dock_right(saved_edge != DockEdge::Left);
     app.set_pinned(saved_pinned);
@@ -209,12 +215,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ==================== BACKGROUND SYNC WORKER ====================
     let weak_for_sync = app.as_weak();
     let store_for_sync = store.clone();
+    let comp_for_sync = completing_ids.clone();
     let sync_tx = spawn_sync_worker(
         store.clone(),
         cfg,
         Arc::new(move |status| {
             let weak = weak_for_sync.clone();
             let store_c = store_for_sync.clone();
+            let comp_c = comp_for_sync.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(win) = weak.upgrade() {
                     match &status {
@@ -227,28 +235,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             win.set_sync_detail(SharedString::from(reason.as_str()));
                         }
                     }
-                    refresh_items_only(&win, &store_c, &HashSet::new());
+                    let guard = comp_c.lock().expect("completing lock");
+                    refresh_items_only(&win, &store_c, &guard);
                 }
             });
         }),
     );
 
+    // Re-apply geometry AFTER window creation when real HiDPI scale_factor() is available!
+    // This completely fixes the "half off-screen on launch" HiDPI bug.
+    let weak_init = app.as_weak();
+    let dock_init = dock.clone();
     let init_timer = Timer::default();
-    init_timer.start(TimerMode::SingleShot, Duration::from_millis(60), move || {
+    init_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
         apply_tool_window_style("todoru");
+        if let Some(win) = weak_init.upgrade() {
+            apply_window_geometry(&win, &dock_init);
+        }
     });
 
-    // ==================== OS-CURSOR EDGE HOVER & AUTO-TUCK ENGINE ====================
+    // ==================== OS-CURSOR HOVER, AUTO-TUCK, DPI & ANTI-STUCK ENGINE ====================
     let weak_poll = app.as_weak();
     let dock_poll = dock.clone();
+    let store_poll = store.clone();
     let status_tray_poll = mi_status_rc;
     let last_tray_synced = Rc::new(RefCell::new(None::<bool>));
+    let last_scale = Rc::new(RefCell::new(app.window().scale_factor()));
     let poll_timer = Timer::default();
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(65), move || {
         let Some(win) = weak_poll.upgrade() else {
             return;
         };
 
+        // Update tray "状态：已同步 / 未同步" when changed
         let now_synced = win.get_synced();
         if *last_tray_synced.borrow() != Some(now_synced) {
             *last_tray_synced.borrow_mut() = Some(now_synced);
@@ -259,6 +278,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }
 
+        // Re-apply geometry cleanly if DPI scale changed (e.g. startup or moving between mixed-DPI monitors)
+        let cur_scale = win.window().scale_factor().max(1.0);
+        if (cur_scale - *last_scale.borrow()).abs() > 0.01 {
+            *last_scale.borrow_mut() = cur_scale;
+            if dock_poll.borrow().drag.is_none() && dock_poll.borrow().resize.is_none() {
+                apply_window_geometry(&win, &dock_poll);
+            }
+        }
+
+        // Anti-stuck safeguard: if left mouse button is physically UP, clear any stale drag/resize session!
+        if !is_lbutton_down() {
+            let mut st = dock_poll.borrow_mut();
+            let mut changed = false;
+            if st.drag.is_some() {
+                st.drag = None;
+                changed = true;
+            }
+            if st.resize.is_some() {
+                st.resize = None;
+                changed = true;
+            }
+            if changed {
+                persist_dock_state(&store_poll, &st);
+            }
+        }
+
         let Some((cx, cy)) = get_cursor_pos() else {
             return;
         };
@@ -267,14 +312,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut st = dock_poll.borrow_mut();
 
         if st.tucked {
-            let work = get_work_area();
+            let monitors = list_monitors();
+            let mon = monitor_at_point(pos.x + (sz.width as i32) / 2, pos.y + (sz.height as i32) / 2, &monitors);
             let edge_left = if st.edge == DockEdge::Right {
                 pos.x - 10
             } else {
-                work.left
+                mon.left
             };
             let edge_right = if st.edge == DockEdge::Right {
-                work.left + work.width
+                mon.right()
             } else {
                 pos.x + sz.width as i32 + 10
             };
@@ -303,7 +349,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        // Expanded: ONLY auto-tuck if magnetically docked to Left or Right edge!
+        // Expanded: ONLY auto-tuck if magnetically snapped to an outer Left or Right edge!
         if st.edge == DockEdge::None {
             st.leave_since = None;
             return;
@@ -321,12 +367,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
+        // Stay open while pinned, dragging/resizing, or ANY text input is focused (including editing a todo or typing in Settings).
+        // Settings itself WILL auto-tuck when docked & mouse leaves unless you're actively typing in a field!
         if st.pinned
             || st.startup_hold
             || st.drag.is_some()
             || st.resize.is_some()
-            || win.get_settings_open()
-            || !win.get_editing_id().is_empty()
+            || win.get_any_input_focused()
+            || !win.get_draft_text().is_empty()
         {
             st.leave_since = None;
             return;
@@ -542,7 +590,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Complete active item
+    // Complete active item immediately (instant archive, zero delay)
     {
         let weak = app.as_weak();
         let store = store.clone();
@@ -550,43 +598,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let comp = completing_ids.clone();
         let sync_tx = sync_tx.clone();
         app.on_complete_item(move |id| {
-            let id_str = id.to_string();
-            if comp.borrow().contains(&id_str) {
+            let Some(mut item) = store.get_todo(id.as_str()) else {
                 return;
-            }
-            comp.borrow_mut().insert(id_str.clone());
-            if let Some(win) = weak.upgrade() {
-                refresh_items_only(&win, &store, &comp.borrow());
-            }
-
-            let weak_t = weak.clone();
-            let store_t = store.clone();
-            let dock_t = dock.clone();
-            let comp_t = comp.clone();
-            let sync_t = sync_tx.clone();
-            Timer::single_shot(Duration::from_millis(COMPLETE_ANIM_MS), move || {
-                comp_t.borrow_mut().remove(&id_str);
-                if let Some(mut item) = store_t.get_todo(&id_str) {
-                    let ts = now_ms().max(item.updated_at + 1);
-                    item.done = true;
-                    item.updated_at = ts;
-                    item.completed_at = Some(ts);
-                    store_t.upsert_todo(&item);
-                    store_t.push_outbox(&OutboxOp::Update {
-                        id: item.id.clone(),
-                        req: UpdateTodoRequest {
-                            done: Some(true),
-                            completed_at: Some(Some(ts)),
-                            updated_at: Some(ts),
-                            ..Default::default()
-                        },
-                    });
-                    let _ = sync_t.send(SyncCommand::FlushAndSync);
-                }
-                if let Some(win) = weak_t.upgrade() {
-                    refresh_ui(&win, &store_t, &dock_t, &comp_t);
-                }
+            };
+            let ts = now_ms().max(item.updated_at + 1);
+            item.done = true;
+            item.updated_at = ts;
+            item.completed_at = Some(ts);
+            store.upsert_todo(&item);
+            store.push_outbox(&OutboxOp::Update {
+                id: item.id.clone(),
+                req: UpdateTodoRequest {
+                    done: Some(true),
+                    completed_at: Some(Some(ts)),
+                    updated_at: Some(ts),
+                    ..Default::default()
+                },
             });
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp);
+            }
         });
     }
 
@@ -670,22 +702,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Inline edit
+    // Inline multi-line edit (single click expands & edits)
     {
         let weak = app.as_weak();
+        let dock = dock.clone();
         app.on_start_edit(move |id, title| {
             if let Some(win) = weak.upgrade() {
+                let lines = title.as_str().lines().count().max(1) as i32;
                 win.set_editing_id(id);
                 win.set_editing_text(title);
+                win.set_editing_lines(lines);
+                apply_window_geometry(&win, &dock);
             }
         });
     }
     {
         let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_editing_text_changed(move |text| {
+            if let Some(win) = weak.upgrade() {
+                let lines = (text.as_str().split('\n').count()).max(1) as i32;
+                if win.get_editing_lines() != lines {
+                    win.set_editing_lines(lines);
+                    apply_window_geometry(&win, &dock);
+                }
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
         app.on_cancel_edit(move || {
             if let Some(win) = weak.upgrade() {
                 win.set_editing_id(SharedString::new());
                 win.set_editing_text(SharedString::new());
+                win.set_editing_lines(1);
+                apply_window_geometry(&win, &dock);
             }
         });
     }
@@ -700,8 +752,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(win) = weak.upgrade() {
                 win.set_editing_id(SharedString::new());
                 win.set_editing_text(SharedString::new());
+                win.set_editing_lines(1);
             }
             if trimmed.is_empty() {
+                if let Some(win) = weak.upgrade() {
+                    apply_window_geometry(&win, &dock);
+                }
                 return;
             }
             if let Some(mut item) = store.get_todo(id.as_str()) {
@@ -807,7 +863,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // ==================== FREE-FLOATING DRAG + MAGNETIC EDGE SNAP ====================
+    // ==================== MULTI-MONITOR FREE DRAG + OUTER-EDGE MAGNETIC SNAP ====================
     {
         let weak = app.as_weak();
         let dock = dock.clone();
@@ -837,7 +893,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some((cx, cy)) = get_cursor_pos() else {
                 return;
             };
-            let work = get_work_area();
+            let monitors = list_monitors();
+            let mon = monitor_at_point(cx, cy, &monitors);
             let scale = win.window().scale_factor().max(1.0);
             let snap_px = (SNAP_THRESHOLD_LOGICAL * scale).round() as i32;
             let margin_px = (6.0 * scale).round() as i32;
@@ -853,19 +910,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let raw_y = sess.start_win_y + (cy - sess.start_cursor.1);
 
             let clamped_y = raw_y.clamp(
-                work.top + 4,
-                (work.top + work.height - win_h - 4).max(work.top + 4),
+                mon.top + 4,
+                (mon.bottom() - win_h - 4).max(mon.top + 4),
             );
-            let min_x = work.left + margin_px;
-            let max_x = (work.left + work.width - win_w - margin_px).max(min_x);
 
-            // Magnetic snap to Left or Right edge when close; otherwise float freely anywhere!
-            let (final_x, next_edge) = if raw_x <= work.left + snap_px {
-                (min_x, DockEdge::Left)
-            } else if raw_x + win_w >= work.left + work.width - snap_px {
-                (max_x, DockEdge::Right)
+            // ONLY snap to OUTER screen edges — internal borders between dual monitors have ZERO resistance!
+            let outer_left = is_outer_left_edge(mon, &monitors);
+            let outer_right = is_outer_right_edge(mon, &monitors);
+
+            let (final_x, next_edge) = if outer_left && raw_x <= mon.left + snap_px {
+                (mon.left + margin_px, DockEdge::Left)
+            } else if outer_right && raw_x + win_w >= mon.right() - snap_px {
+                (
+                    (mon.right() - win_w - margin_px).max(mon.left + margin_px),
+                    DockEdge::Right,
+                )
             } else {
-                (raw_x.clamp(min_x, max_x), DockEdge::None)
+                // Free floating across all monitors; only clamp against outer desktop walls
+                let mut x = raw_x;
+                if outer_left && x < mon.left + margin_px {
+                    x = mon.left + margin_px;
+                }
+                if outer_right && x + win_w > mon.right() - margin_px {
+                    x = mon.right() - win_w - margin_px;
+                }
+                (x, DockEdge::None)
             };
 
             st.win_x_phys = final_x;
@@ -885,9 +954,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_drag_end(move || {
             let mut st = dock.borrow_mut();
             st.drag = None;
-            store.set_meta("dock_edge", st.edge.as_str());
-            store.set_meta("win_x_phys", &st.win_x_phys.to_string());
-            store.set_meta("win_y_phys", &st.win_y_phys.to_string());
+            persist_dock_state(&store, &st);
         });
     }
 
@@ -924,9 +991,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some((cx, cy)) = get_cursor_pos() else {
                 return;
             };
-            let work = get_work_area();
+            let monitors = list_monitors();
+            let mon = monitor_at_point(cx, cy, &monitors);
             let scale = win.window().scale_factor().max(1.0);
-            let max_h_logical = (work.height as f32 / scale * 0.88).max(260.0);
+            let max_h_logical = (mon.height as f32 / scale * 0.88).max(260.0);
 
             let mut st = dock.borrow_mut();
             let Some(sess) = &st.resize else {
@@ -940,18 +1008,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut new_h = sess.start_win_h;
 
             if (mask & 1) != 0 {
-                // Left edge resize: moving left expands width and shifts x left
                 let candidate_w = (sess.start_win_w - dx_logical).clamp(MIN_W, MAX_W);
                 let delta_w_phys = ((candidate_w - sess.start_win_w) * scale).round() as i32;
                 new_w = candidate_w;
                 new_x = sess.start_win_x - delta_w_phys;
             }
             if (mask & 2) != 0 {
-                // Right edge resize
                 new_w = (sess.start_win_w + dx_logical).clamp(MIN_W, MAX_W);
             }
             if (mask & 4) != 0 {
-                // Bottom edge resize
                 new_h = (sess.start_win_h + dy_logical).clamp(MIN_H, max_h_logical);
                 st.custom_height_logical = Some(new_h);
             }
@@ -974,16 +1039,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.on_resize_end(move || {
             let mut st = dock.borrow_mut();
             st.resize = None;
-            store.set_meta("win_w_logical", &format!("{:.0}", st.width_logical));
-            if let Some(h) = st.custom_height_logical {
-                store.set_meta("win_h_logical", &format!("{:.0}", h));
-            }
-            store.set_meta("win_x_phys", &st.win_x_phys.to_string());
+            persist_dock_state(&store, &st);
         });
     }
 
     app.run()?;
     Ok(())
+}
+
+fn persist_dock_state(store: &LocalStore, st: &DockState) {
+    store.set_meta("dock_edge", st.edge.as_str());
+    store.set_meta("win_x_phys", &st.win_x_phys.to_string());
+    store.set_meta("win_y_phys", &st.win_y_phys.to_string());
+    store.set_meta("win_w_logical", &format!("{:.0}", st.width_logical));
+    if let Some(h) = st.custom_height_logical {
+        store.set_meta("win_h_logical", &format!("{:.0}", h));
+    }
 }
 
 fn expand_window(app: &AppWindow, dock: &Rc<RefCell<DockState>>, hold_until_hover: bool) {
@@ -1008,6 +1079,14 @@ fn format_date_label(ms: i64) -> String {
         .unwrap_or_else(|| "----".to_string())
 }
 
+fn format_preview(title: &str) -> String {
+    if let Some((first, _rest)) = title.split_once('\n') {
+        format!("{} ···", first.trim_end())
+    } else {
+        title.to_string()
+    }
+}
+
 fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<String>) {
     let items = store.list_visible();
     let mut active = Vec::new();
@@ -1018,9 +1097,11 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
             completed_raw.push(t);
         } else {
             let is_comp = completing.contains(&t.id);
+            let preview = format_preview(&t.title);
             active.push(UiTodo {
                 id: SharedString::from(t.id),
                 title: SharedString::from(t.title),
+                preview: SharedString::from(preview),
                 done: false,
                 completing: is_comp,
                 priority: t.priority as i32,
@@ -1044,7 +1125,7 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
                 is_header: true,
                 date_label: SharedString::from(&d),
                 id: SharedString::new(),
-                title: SharedString::new(),
+                preview: SharedString::new(),
             });
             last_date = d;
         }
@@ -1052,7 +1133,7 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
             is_header: false,
             date_label: SharedString::new(),
             id: SharedString::from(&t.id),
-            title: SharedString::from(&t.title),
+            preview: SharedString::from(format_preview(&t.title)),
         });
     }
 
@@ -1065,44 +1146,58 @@ fn refresh_ui(
     app: &AppWindow,
     store: &LocalStore,
     dock: &Rc<RefCell<DockState>>,
-    completing: &Rc<RefCell<HashSet<String>>>,
+    completing: &Arc<Mutex<HashSet<String>>>,
 ) {
-    refresh_items_only(app, store, &completing.borrow());
+    {
+        let guard = completing.lock().expect("completing lock");
+        refresh_items_only(app, store, &guard);
+    }
     apply_window_geometry(app, dock);
 }
 
+fn current_monitor(st: &DockState) -> WorkArea {
+    let monitors = list_monitors();
+    monitor_at_point(st.win_x_phys, st.win_y_phys, &monitors)
+}
+
 fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
-    let work = get_work_area();
     let scale = app.window().scale_factor().max(1.0);
-    let st = dock.borrow();
+    let mut st = dock.borrow_mut();
+    let mon = current_monitor(&st);
 
     if st.tucked && st.edge != DockEdge::None {
         let w_phys = (TUCKED_W * scale).round() as u32;
         let h_phys = (TUCKED_H * scale).round() as u32;
         let x_phys = if st.edge == DockEdge::Right {
-            work.left + work.width - w_phys as i32
+            mon.right() - w_phys as i32
         } else {
-            work.left
+            mon.left
         };
         let y_phys = st.win_y_phys.clamp(
-            work.top + 12,
-            (work.top + work.height - h_phys as i32 - 12).max(work.top + 12),
+            mon.top + 12,
+            (mon.bottom() - h_phys as i32 - 12).max(mon.top + 12),
         );
+        drop(st);
         app.window().set_size(PhysicalSize::new(w_phys, h_phys));
         app.window()
             .set_position(PhysicalPosition::new(x_phys, y_phys));
         return;
     }
 
-    let work_h_logical = work.height as f32 / scale;
-    let auto_max_h = (work_h_logical * 0.50).max(220.0);
+    let mon_h_logical = mon.height as f32 / scale;
+    let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
         252.0f32.max(st.custom_height_logical.unwrap_or(0.0))
     } else if let Some(custom_h) = st.custom_height_logical {
-        custom_h.clamp(MIN_H, (work_h_logical * 0.88).max(260.0))
+        custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {
         let active_n = app.get_active_items().row_count() as f32;
+        let edit_extra = if !app.get_editing_id().is_empty() {
+            ((app.get_editing_lines() as f32 * 20.0 + 14.0).clamp(36.0, 148.0) - 32.0).max(0.0)
+        } else {
+            0.0
+        };
         let fold_h = if app.get_completed_count() > 0 {
             20.0
         } else {
@@ -1117,7 +1212,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
                 }
             }
         }
-        let raw = 76.0 + active_n * 33.0 + fold_h + comp_h;
+        let raw = 76.0 + active_n * 33.0 + edit_extra + fold_h + comp_h;
         raw.clamp(98.0, auto_max_h)
     };
 
@@ -1126,17 +1221,21 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let margin_phys = (6.0 * scale).round() as i32;
 
     let x_phys = match st.edge {
-        DockEdge::Right => work.left + work.width - w_phys as i32 - margin_phys,
-        DockEdge::Left => work.left + margin_phys,
+        DockEdge::Right => (mon.right() - w_phys as i32 - margin_phys).max(mon.left + margin_phys),
+        DockEdge::Left => mon.left + margin_phys,
         DockEdge::None => st.win_x_phys.clamp(
-            work.left + margin_phys,
-            (work.left + work.width - w_phys as i32 - margin_phys).max(work.left + margin_phys),
+            mon.left + margin_phys,
+            (mon.right() - w_phys as i32 - margin_phys).max(mon.left + margin_phys),
         ),
     };
     let y_phys = st.win_y_phys.clamp(
-        work.top + 8,
-        (work.top + work.height - h_phys as i32 - 8).max(work.top + 8),
+        mon.top + 8,
+        (mon.bottom() - h_phys as i32 - 8).max(mon.top + 8),
     );
+    st.win_x_phys = x_phys;
+    st.win_y_phys = y_phys;
+    drop(st);
+
     app.window().set_size(PhysicalSize::new(w_phys, h_phys));
     app.window()
         .set_position(PhysicalPosition::new(x_phys, y_phys));

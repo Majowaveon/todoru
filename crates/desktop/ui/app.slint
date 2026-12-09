@@ -1,6 +1,7 @@
 export struct UiTodo {
     id: string,
     title: string,
+    preview: string,
     done: bool,
     completing: bool,
     priority: int,
@@ -10,7 +11,7 @@ export struct UiCompletedRow {
     is-header: bool,
     date-label: string,
     id: string,
-    title: string,
+    preview: string,
 }
 
 export component AppWindow inherits Window {
@@ -26,6 +27,7 @@ export component AppWindow inherits Window {
     in-out property <string> draft-text: "";
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
+    in-out property <int> editing-lines: 1;
     in-out property <string> cfg-uri: "";
     in-out property <string> cfg-ca-cert: "";
     in-out property <bool> cfg-error: false;
@@ -34,6 +36,9 @@ export component AppWindow inherits Window {
     in-out property <bool> autostart: false;
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
+
+    // True whenever any text input (quick-add, inline todo edit, or settings fields) has focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || cfg-ca-input.has-focus || (root.editing-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -47,6 +52,7 @@ export component AppWindow inherits Window {
     callback cycle-priority(string);
     callback delete-item(string);
     callback start-edit(string, string);
+    callback editing-text-changed(string);
     callback commit-edit(string, string);
     callback cancel-edit();
     callback save-config(string, string);
@@ -55,7 +61,6 @@ export component AppWindow inherits Window {
     callback drag-start();
     callback drag-move();
     callback drag-end();
-    // edge bitmask: 1=left, 2=right, 4=bottom
     callback resize-start(int);
     callback resize-move(int);
     callback resize-end();
@@ -64,22 +69,25 @@ export component AppWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
+    default-font-family: "Microsoft YaHei UI";
     title: "todoru";
 
     key-handler := FocusScope {
         width: 100%;
         height: 100%;
 
-        key-pressed(event) => {
+        capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 if (root.editing-id != "") {
                     root.cancel-edit();
+                    return accept;
                 } else if (root.settings-open) {
                     root.close-settings();
+                    return accept;
                 } else {
                     root.request-tuck();
+                    return accept;
                 }
-                return accept;
             }
             reject
         }
@@ -170,7 +178,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Pin SVG button (always visible on main card)
+                    // Pin SVG button
                     pin-btn := TouchArea {
                         width: 24px;
                         height: 24px;
@@ -206,12 +214,12 @@ export component AppWindow inherits Window {
                                 stroke: pin-btn.has-hover ? #E6E8EC : #FFFFFF55;
                                 stroke-width: 1.3px;
                                 fill: transparent;
-                                commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 3 9 L 6 6 Z M 8 9 L 8 15";
+                                commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z M 8 9 L 8 15";
                             }
                         }
                     }
 
-                    // Gear Settings SVG button (unified stroke style, toggles Settings directly)
+                    // Genuine 6-tooth cogwheel Gear Settings button
                     gear-btn := TouchArea {
                         width: 24px;
                         height: 24px;
@@ -226,7 +234,6 @@ export component AppWindow inherits Window {
                             border-radius: 5px;
                             background: root.settings-open ? #FFFFFF1F : (gear-btn.has-hover ? #FFFFFF12 : transparent);
 
-                            // Minimalist 8-tooth gear icon
                             Path {
                                 x: 4px;
                                 y: 4px;
@@ -235,21 +242,23 @@ export component AppWindow inherits Window {
                                 viewbox-width: 16;
                                 viewbox-height: 16;
                                 stroke: (root.settings-open || gear-btn.has-hover) ? #E6E8EC : #FFFFFF55;
-                                stroke-width: 1.3px;
+                                stroke-width: 1.25px;
                                 fill: transparent;
-                                commands: "M 8 5.2 A 2.8 2.8 0 1 0 8 10.8 A 2.8 2.8 0 1 0 8 5.2 Z M 8 1.5 L 8 3.2 M 8 12.8 L 8 14.5 M 1.5 8 L 3.2 8 M 12.8 8 L 14.5 8 M 3.4 3.4 L 4.6 4.6 M 11.4 11.4 L 12.6 12.6 M 12.6 3.4 L 11.4 4.6 M 4.6 11.4 L 3.4 12.6";
+                                commands: "M 6.5 1.3 L 9.5 1.3 L 10.0 3.4 L 11.8 4.4 L 13.8 3.5 L 15.2 6.1 L 13.4 7.3 L 13.4 8.7 L 15.2 9.9 L 13.8 12.5 L 11.8 11.6 L 10.0 12.6 L 9.5 14.7 L 6.5 14.7 L 6.0 12.6 L 4.2 11.6 L 2.2 12.5 L 0.8 9.9 L 2.6 8.7 L 2.6 7.3 L 0.8 6.1 L 2.2 3.5 L 4.2 4.4 L 6.0 3.4 Z M 8 5.6 A 2.4 2.4 0 1 0 8 10.4 A 2.4 2.4 0 1 0 8 5.6 Z";
                             }
                         }
                     }
                 }
 
-                // ==================== SETTINGS PANEL ====================
-                if root.settings-open: VerticalLayout {
+                // ==================== SETTINGS PANEL (visible toggled so inputs stay in scope for focus tracking) ====================
+                VerticalLayout {
+                    visible: root.settings-open;
+                    height: root.settings-open ? self.preferred-height : 0px;
                     spacing: 8px;
                     padding-left: 4px;
                     padding-right: 4px;
-                    padding-top: 2px;
-                    padding-bottom: 4px;
+                    padding-top: root.settings-open ? 2px : 0px;
+                    padding-bottom: root.settings-open ? 4px : 0px;
 
                     Rectangle {
                         height: 28px;
@@ -298,7 +307,7 @@ export component AppWindow inherits Window {
                             border-width: 1px;
                             border-color: root.cfg-error ? #F25F5CBB : (root.cfg-saved-flash ? #3FB950AA : #FFFFFF1C);
 
-                            TextInput {
+                            cfg-uri-input := TextInput {
                                 x: 8px;
                                 y: 4px;
                                 width: parent.width - 16px;
@@ -312,7 +321,7 @@ export component AppWindow inherits Window {
                         }
 
                         Text {
-                            text: "CA 证书路径 (可选)";
+                            text: "额外 CA 证书路径 (已内置，通常留空)";
                             font-size: 10px;
                             color: #7A8394;
                         }
@@ -324,7 +333,7 @@ export component AppWindow inherits Window {
                             border-width: 1px;
                             border-color: #FFFFFF14;
 
-                            TextInput {
+                            cfg-ca-input := TextInput {
                                 x: 8px;
                                 y: 3px;
                                 width: parent.width - 16px;
@@ -440,7 +449,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // ==================== TASK LIST + COMPLETED (UNIFIED 13PX FONT & ALIGNED TRASH) ====================
+                // ==================== TASK LIST + COMPLETED ====================
                 if !root.settings-open: Flickable {
                     vertical-stretch: 1;
                     content-height: list-col.preferred-height;
@@ -449,17 +458,19 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         spacing: 1px;
 
-                        // Active tasks
+                        // Active tasks (SINGLE-CLICK text to expand & edit multi-line!)
                         for item in root.active-items: row := Rectangle {
-                            height: 32px;
+                            property <bool> is-editing: root.editing-id == item.id;
+                            height: is-editing ? max(36px, min(148px, root.editing-lines * 20px + 14px)) : 32px;
                             border-radius: 6px;
-                            background: row-touch.has-hover ? #FFFFFF0D : transparent;
+                            background: is-editing ? #FFFFFF14 : (row-touch.has-hover ? #FFFFFF0D : transparent);
+                            border-width: is-editing ? 1px : 0px;
+                            border-color: #FFFFFF22;
 
                             row-touch := TouchArea {
                                 width: 100%;
                                 height: 100%;
                                 moved => { root.panel-pointer-moved(); }
-                                double-clicked => { root.start-edit(item.id, item.title); }
                             }
 
                             HorizontalLayout {
@@ -520,42 +531,64 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                // Task body (fills full remaining width so trash icon is ALWAYS flush right)
+                                // Task body: single-click to expand & edit (Shift+Enter newline, Enter save)
                                 Rectangle {
                                     horizontal-stretch: 1;
                                     height: 100%;
                                     clip: true;
 
-                                    if root.editing-id == item.id: TextInput {
+                                    if is-editing: edit-scope := FocusScope {
                                         width: 100%;
                                         height: 100%;
-                                        vertical-alignment: center;
-                                        font-size: 13px;
-                                        color: #FFFFFF;
-                                        text <=> root.editing-text;
-                                        single-line: true;
-                                        accepted => { root.commit-edit(item.id, root.editing-text); }
+
+                                        capture-key-pressed(ev) => {
+                                            if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                                root.commit-edit(item.id, root.editing-text);
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+
+                                        TextInput {
+                                            x: 0px;
+                                            y: 6px;
+                                            width: parent.width;
+                                            height: parent.height - 12px;
+                                            font-size: 13px;
+                                            color: #FFFFFF;
+                                            text <=> root.editing-text;
+                                            single-line: false;
+                                            wrap: word-wrap;
+                                            edited => { root.editing-text-changed(self.text); }
+                                        }
                                     }
 
-                                    if root.editing-id != item.id: Text {
+                                    if !is-editing: text-click := TouchArea {
                                         width: 100%;
                                         height: 100%;
-                                        vertical-alignment: center;
-                                        font-size: 13px;
-                                        color: item.completing ? #E6E8EC55 : #E6E8EC;
-                                        text: item.title;
-                                        overflow: elide;
+                                        moved => { root.panel-pointer-moved(); }
+                                        clicked => { root.start-edit(item.id, item.title); }
+
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            vertical-alignment: center;
+                                            font-size: 13px;
+                                            color: item.completing ? #E6E8EC55 : #E6E8EC;
+                                            text: item.preview;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
 
-                                // Trash icon (flush far right, strictly aligned across all rows)
+                                // Trash icon (flush far right, aligned across all rows)
                                 del-touch := TouchArea {
                                     width: 22px;
                                     height: 100%;
                                     clicked => { root.delete-item(item.id); }
                                     moved => { root.panel-pointer-moved(); }
 
-                                    if row-touch.has-hover || del-touch.has-hover: Path {
+                                    if row-touch.has-hover || del-touch.has-hover || is-editing: Path {
                                         x: 5px;
                                         y: 10px;
                                         width: 12px;
@@ -610,7 +643,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Completed items grouped by date — EXACT SAME 13px font size & column alignment!
+                        // Completed items grouped by date — unified 13px font size & column alignment
                         if root.show-completed: VerticalLayout {
                             spacing: 1px;
                             padding-top: 2px;
@@ -654,7 +687,6 @@ export component AppWindow inherits Window {
                                     padding-right: 4px;
                                     spacing: 7px;
 
-                                    // Matching 8px spacer so checkboxes align vertically with active rows
                                     Rectangle {
                                         width: 8px;
                                         height: 100%;
@@ -688,7 +720,6 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Same 13px font size as active items!
                                     Rectangle {
                                         horizontal-stretch: 1;
                                         height: 100%;
@@ -700,12 +731,11 @@ export component AppWindow inherits Window {
                                             vertical-alignment: center;
                                             font-size: 13px;
                                             color: #E6E8EC55;
-                                            text: crow.title;
+                                            text: crow.preview;
                                             overflow: elide;
                                         }
                                     }
 
-                                    // Identical 22px far-right trash icon slot
                                     del-done := TouchArea {
                                         width: 22px;
                                         height: 100%;
@@ -736,40 +766,51 @@ export component AppWindow inherits Window {
                     background: #FFFFFF12;
                 }
 
-                // Bottom quick-add input row
-                HorizontalLayout {
+                // Bottom multi-line quick-add input (Enter submits, Shift+Enter inserts newline!)
+                quick-scope := FocusScope {
                     visible: !root.settings-open;
-                    height: root.settings-open ? 0px : 32px;
-                    padding-left: 10px;
-                    padding-right: 6px;
-                    spacing: 8px;
+                    height: root.settings-open ? 0px : max(32px, min(96px, quick-input.preferred-height + 14px));
 
-                    Text {
-                        text: "+";
-                        font-size: 15px;
-                        color: #FFFFFF3A;
-                        vertical-alignment: center;
-                    }
-
-                    quick-input := TextInput {
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        font-size: 13px;
-                        color: #E6E8EC;
-                        text <=> root.draft-text;
-                        single-line: true;
-                        accepted => {
+                    capture-key-pressed(ev) => {
+                        if (ev.text == Key.Return && !ev.modifiers.shift) {
                             if (root.draft-text != "") {
                                 root.submit-new(root.draft-text);
                                 root.draft-text = "";
                             }
+                            return accept;
+                        }
+                        reject
+                    }
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "+";
+                            font-size: 15px;
+                            color: #FFFFFF3A;
+                            vertical-alignment: top;
+                        }
+
+                        quick-input := TextInput {
+                            horizontal-stretch: 1;
+                            font-size: 13px;
+                            color: #E6E8EC;
+                            text <=> root.draft-text;
+                            single-line: false;
+                            wrap: word-wrap;
                         }
                     }
                 }
             }
 
             // ==================== INVISIBLE EDGE & CORNER RESIZE HANDLES ====================
-            // Left edge (mask = 1)
             TouchArea {
                 x: 0px;
                 y: 8px;
@@ -792,7 +833,6 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Right edge (mask = 2)
             TouchArea {
                 x: parent.width - 5px;
                 y: 8px;
@@ -815,7 +855,6 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Bottom edge (mask = 4)
             TouchArea {
                 x: 8px;
                 y: parent.height - 5px;
@@ -838,7 +877,6 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Bottom-left corner (mask = 1 | 4 = 5)
             TouchArea {
                 x: 0px;
                 y: parent.height - 8px;
@@ -861,7 +899,6 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Bottom-right corner (mask = 2 | 4 = 6)
             TouchArea {
                 x: parent.width - 8px;
                 y: parent.height - 8px;

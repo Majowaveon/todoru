@@ -15,6 +15,7 @@ data class TodoItem(
     val sortOrder: Double,
     val createdAt: Long,
     val updatedAt: Long,
+    val completedAt: Long? = null,
     val deleted: Boolean = false
 )
 
@@ -32,7 +33,7 @@ data class ConnectionConfig(
     fun uri(): String = "todoru://${serverUrl.trimEnd('/')}#$token"
 }
 
-class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 1) {
+class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 2) {
 
     private val prefs = context.applicationContext.getSharedPreferences("todoru_prefs", Context.MODE_PRIVATE)
 
@@ -47,6 +48,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 sort_order REAL NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
+                completed_at INTEGER,
                 deleted INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -62,7 +64,14 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE todos ADD COLUMN completed_at INTEGER")
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun loadConfig(): ConnectionConfig? {
         val url = prefs.getString("server_url", null)?.trim().orEmpty()
@@ -89,10 +98,21 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().putLong("last_sync_ms", ms).apply()
     }
 
-    fun isOffline(): Boolean = prefs.getBoolean("offline", false)
+    fun isSynced(): Boolean = prefs.getBoolean("synced", false)
 
-    fun setOffline(offline: Boolean) {
-        prefs.edit().putBoolean("offline", offline).apply()
+    fun syncReason(): String = prefs.getString("sync_reason", "未配置 Token").orEmpty()
+
+    fun setSyncStatus(synced: Boolean, reason: String = "") {
+        prefs.edit()
+            .putBoolean("synced", synced)
+            .putString("sync_reason", reason)
+            .apply()
+    }
+
+    fun isOverlayEnabled(): Boolean = prefs.getBoolean("overlay_enabled", false)
+
+    fun setOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("overlay_enabled", enabled).apply()
     }
 
     fun clearTodos() {
@@ -104,12 +124,13 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
     fun listActive(): List<TodoItem> = queryTodos("deleted = 0 AND done = 0")
 
     fun listCompleted(): List<TodoItem> = queryTodos("deleted = 0 AND done = 1")
+        .sortedByDescending { it.completedAt ?: it.updatedAt }
 
     private fun queryTodos(where: String): List<TodoItem> {
         val out = mutableListOf<TodoItem>()
         readableDatabase.rawQuery(
             """
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted
             FROM todos
             WHERE $where
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -126,7 +147,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                         sortOrder = c.getDouble(4),
                         createdAt = c.getLong(5),
                         updatedAt = c.getLong(6),
-                        deleted = c.getInt(7) != 0
+                        completedAt = if (c.isNull(7)) null else c.getLong(7),
+                        deleted = c.getInt(8) != 0
                     )
                 )
             }
@@ -136,7 +158,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun getTodo(id: String): TodoItem? {
         readableDatabase.rawQuery(
-            "SELECT id, title, done, priority, sort_order, created_at, updated_at, deleted FROM todos WHERE id = ?",
+            "SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, deleted FROM todos WHERE id = ?",
             arrayOf(id)
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -148,7 +170,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 sortOrder = c.getDouble(4),
                 createdAt = c.getLong(5),
                 updatedAt = c.getLong(6),
-                deleted = c.getInt(7) != 0
+                completedAt = if (c.isNull(7)) null else c.getLong(7),
+                deleted = c.getInt(8) != 0
             )
         }
     }
@@ -164,6 +187,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             put("sort_order", item.sortOrder)
             put("created_at", item.createdAt)
             put("updated_at", item.updatedAt)
+            if (item.completedAt != null) put("completed_at", item.completedAt) else putNull("completed_at")
             put("deleted", if (item.deleted) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("todos", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -182,6 +206,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             sortOrder = sort,
             createdAt = now,
             updatedAt = now,
+            completedAt = null,
             deleted = false
         )
         upsertTodo(item)
@@ -201,13 +226,16 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
     fun toggleDoneLocal(id: String): TodoItem? {
         val cur = getTodo(id) ?: return null
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
-        val updated = cur.copy(done = !cur.done, updatedAt = now)
+        val nextDone = !cur.done
+        val compAt = if (nextDone) now else null
+        val updated = cur.copy(done = nextDone, completedAt = compAt, updatedAt = now)
         upsertTodo(updated)
         pushOutbox(
             "update",
             JSONObject().apply {
                 put("id", updated.id)
                 put("done", updated.done)
+                put("completed_at", compAt ?: JSONObject.NULL)
                 put("updated_at", updated.updatedAt)
             }
         )

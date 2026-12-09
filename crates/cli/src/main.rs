@@ -329,11 +329,18 @@ fn load_cfg() -> Result<ClientConfig, Box<dyn std::error::Error>> {
 }
 
 fn build_client(cfg: &ClientConfig) -> Result<Client, Box<dyn std::error::Error>> {
-    let mut builder = Client::builder().user_agent("todoru-cli/0.1");
+    let mut builder = Client::builder().user_agent(format!("todoru-cli/{}", todoru_core::BUILD_VERSION));
+    if !todoru_core::EMBEDDED_CA_PEM.trim().is_empty() {
+        if let Ok(cert) = Certificate::from_pem(todoru_core::EMBEDDED_CA_PEM.as_bytes()) {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
     if let Some(ca_path) = &cfg.ca_cert {
-        let pem = std::fs::read(ca_path)?;
-        let cert = Certificate::from_pem(&pem)?;
-        builder = builder.add_root_certificate(cert);
+        if !ca_path.trim().is_empty() {
+            let pem = std::fs::read(ca_path)?;
+            let cert = Certificate::from_pem(&pem)?;
+            builder = builder.add_root_certificate(cert);
+        }
     }
     Ok(builder.build()?)
 }

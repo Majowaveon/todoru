@@ -29,6 +29,7 @@ class QuickAddActivity : Activity() {
                 val store = TodoruStore(this)
                 store.createLocal(text)
                 TodoruWidgetProvider.notifyAllWidgets(this)
+                FloatingEdgeService.notifyRefresh(this)
                 SyncWorker.enqueueNow(this)
             }
             finish()

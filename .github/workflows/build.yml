@@ -67,6 +67,7 @@ jobs:
     runs-on: windows-latest
     env:
       TODORU_BUILD_VERSION: ${{ needs.version.outputs.version }}
+      TODORU_EMBEDDED_CA_PEM: ${{ secrets.TODORU_EMBEDDED_CA_PEM }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -93,6 +94,7 @@ jobs:
     env:
       TODORU_BUILD_VERSION: ${{ needs.version.outputs.version }}
       TODORU_BUILD_CODE: ${{ needs.version.outputs.code }}
+      TODORU_EMBEDDED_CA_PEM: ${{ secrets.TODORU_EMBEDDED_CA_PEM }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5

@@ -1,66 +1,134 @@
 package io.todoru.app
 
+import android.content.Context
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.KeyStore
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+
+data class SyncResult(val ok: Boolean, val reason: String = "")
 
 object TodoruApi {
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    private fun buildClient(caPem: String): OkHttpClient {
+    private fun readEmbeddedCaPem(context: Context): String {
+        return try {
+            context.resources.openRawResource(R.raw.embedded_ca).bufferedReader().use { it.readText() }.trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Combines System default CAs + build-time embedded CA + optional user CA PEM.
+     * Always enforces full strict TLS verification.
+     */
+    private fun buildClient(context: Context, userCaPem: String): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
 
-        if (caPem.isNotBlank()) {
-            val cf = CertificateFactory.getInstance("X.509")
-            val certs = cf.generateCertificates(ByteArrayInputStream(caPem.toByteArray()))
-            val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-            var i = 0
-            for (c in certs) {
-                ks.setCertificateEntry("custom_ca_${i++}", c)
+        val extraPems = listOf(readEmbeddedCaPem(context), userCaPem.trim()).filter { it.isNotBlank() }
+        if (extraPems.isNotEmpty()) {
+            val defaultTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
             }
-            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            val systemTm = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+
+            val cf = CertificateFactory.getInstance("X.509")
+            val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
+            var idx = 0
+            for (pem in extraPems) {
+                val certs = cf.generateCertificates(ByteArrayInputStream(pem.toByteArray()))
+                for (c in certs) {
+                    ks.setCertificateEntry("ca_${idx++}", c)
+                }
+            }
+            val customTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(ks)
             }
-            val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
-            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
-            builder.sslSocketFactory(ssl.socketFactory, tm)
+            val customTm = customTmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+
+            val combinedTm = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    systemTm.checkClientTrusted(chain, authType)
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    try {
+                        customTm.checkServerTrusted(chain, authType)
+                    } catch (_: CertificateException) {
+                        systemTm.checkServerTrusted(chain, authType)
+                    }
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> =
+                    systemTm.acceptedIssuers + customTm.acceptedIssuers
+            }
+
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(combinedTm), null) }
+            builder.sslSocketFactory(ssl.socketFactory, combinedTm)
         }
         return builder.build()
     }
 
-    fun syncAll(store: TodoruStore): Boolean {
+    fun syncAll(context: Context, store: TodoruStore): SyncResult {
         val cfg = store.loadConfig() ?: run {
-            store.setOffline(true)
-            return false
+            store.setSyncStatus(false, "未配置 Token")
+            return SyncResult(false, "未配置 Token")
         }
         return try {
-            val client = buildClient(cfg.caPem)
-            if (!flushOutbox(client, cfg, store)) {
-                store.setOffline(true)
-                return false
+            val client = buildClient(context, cfg.caPem)
+            val flushErr = flushOutbox(client, cfg, store)
+            if (flushErr != null) {
+                store.setSyncStatus(false, flushErr)
+                return SyncResult(false, flushErr)
             }
-            val ok = deltaSync(client, cfg, store)
-            store.setOffline(!ok)
-            ok
-        } catch (_: Exception) {
-            store.setOffline(true)
-            false
+            val deltaErr = deltaSync(client, cfg, store)
+            if (deltaErr != null) {
+                store.setSyncStatus(false, deltaErr)
+                return SyncResult(false, deltaErr)
+            }
+            store.setSyncStatus(true, "")
+            SyncResult(true, "")
+        } catch (e: Exception) {
+            val msg = friendlyError(e)
+            store.setSyncStatus(false, msg)
+            SyncResult(false, msg)
         }
     }
 
-    private fun flushOutbox(client: OkHttpClient, cfg: ConnectionConfig, store: TodoruStore): Boolean {
+    private fun friendlyError(e: Exception): String = when (e) {
+        is SSLHandshakeException, is CertificateException -> "TLS 证书校验失败"
+        is SocketTimeoutException -> "连接超时"
+        is UnknownHostException -> "域名无法解析"
+        is ConnectException -> "无法连接服务器"
+        else -> e.message?.take(60) ?: "网络错误"
+    }
+
+    private fun httpErr(code: Int): String = when (code) {
+        401, 403 -> "Token 无效 (HTTP $code)"
+        404 -> "地址路径错误 (HTTP 404)"
+        in 500..599 -> "服务端异常 (HTTP $code)"
+        else -> "请求失败 (HTTP $code)"
+    }
+
+    private fun flushOutbox(client: OkHttpClient, cfg: ConnectionConfig, store: TodoruStore): String? {
         for (entry in store.peekOutbox()) {
             val req = when (entry.op) {
                 "create" -> Request.Builder()
@@ -104,14 +172,14 @@ object TodoruApi {
                     }
                     store.popOutbox(entry.seq)
                 } else {
-                    return false
+                    return httpErr(resp.code)
                 }
             }
         }
-        return true
+        return null
     }
 
-    private fun deltaSync(client: OkHttpClient, cfg: ConnectionConfig, store: TodoruStore): Boolean {
+    private fun deltaSync(client: OkHttpClient, cfg: ConnectionConfig, store: TodoruStore): String? {
         val since = store.lastSyncMs()
         val url = if (since != null) {
             "${cfg.serverUrl}/api/todos?since=$since&include_deleted=true"
@@ -125,7 +193,7 @@ object TodoruApi {
             .build()
 
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return false
+            if (!resp.isSuccessful) return httpErr(resp.code)
             val root = JSONObject(resp.body?.string().orEmpty())
             val items = root.optJSONArray("items")
             if (items != null) {
@@ -135,13 +203,14 @@ object TodoruApi {
             }
             val serverTime = root.optLong("server_time", System.currentTimeMillis())
             store.setLastSyncMs(serverTime)
-            return true
+            return null
         }
     }
 
     private fun parseTodo(obj: JSONObject): TodoItem? {
         val id = obj.optString("id")
         if (id.isEmpty()) return null
+        val compAt = if (obj.isNull("completed_at")) null else obj.optLong("completed_at")
         return TodoItem(
             id = id,
             title = obj.optString("title", ""),
@@ -150,6 +219,7 @@ object TodoruApi {
             sortOrder = obj.optDouble("sort_order", 0.0),
             createdAt = obj.optLong("created_at", 0L),
             updatedAt = obj.optLong("updated_at", 0L),
+            completedAt = compAt,
             deleted = obj.optBoolean("deleted", false)
         )
     }

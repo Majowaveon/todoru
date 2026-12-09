@@ -9,6 +9,7 @@ pub const PRIORITY_HIGH: u8 = 1;
 pub const PRIORITY_URGENT: u8 = 2;
 
 pub const BUILD_VERSION: &str = env!("TODORU_VERSION");
+pub const EMBEDDED_CA_PEM: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded_ca.pem"));
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoItem {

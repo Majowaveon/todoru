@@ -16,6 +16,7 @@ android/.idea/
 android/local.properties
 android/app/build/
 android/build/
+android/app/src/main/res/raw/embedded_ca.pem
 *.keystore
 *.jks
 

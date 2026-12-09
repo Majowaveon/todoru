@@ -1,9 +1,23 @@
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub left: i32,
     pub top: i32,
     pub width: i32,
     pub height: i32,
+}
+
+impl WorkArea {
+    pub fn right(self) -> i32 {
+        self.left + self.width
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.top + self.height
+    }
+
+    pub fn contains_point(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right() && y >= self.top && y < self.bottom()
+    }
 }
 
 impl Default for WorkArea {
@@ -17,11 +31,51 @@ impl Default for WorkArea {
     }
 }
 
+/// True only if no other monitor shares the left border of `mon`.
+pub fn is_outer_left_edge(mon: WorkArea, all: &[WorkArea]) -> bool {
+    !all.iter().any(|o| {
+        *o != mon
+            && (o.right() - mon.left).abs() <= 16
+            && o.top < mon.bottom()
+            && o.bottom() > mon.top
+    })
+}
+
+/// True only if no other monitor shares the right border of `mon`.
+pub fn is_outer_right_edge(mon: WorkArea, all: &[WorkArea]) -> bool {
+    !all.iter().any(|o| {
+        *o != mon
+            && (o.left - mon.right()).abs() <= 16
+            && o.top < mon.bottom()
+            && o.bottom() > mon.top
+    })
+}
+
+pub fn monitor_at_point(x: i32, y: i32, all: &[WorkArea]) -> WorkArea {
+    if let Some(m) = all.iter().copied().find(|m| m.contains_point(x, y)) {
+        return m;
+    }
+    // Nearest monitor fallback
+    all.iter()
+        .copied()
+        .min_by_key(|m| {
+            let cx = x.clamp(m.left, m.right());
+            let cy = y.clamp(m.top, m.bottom());
+            ((x - cx) as i64).pow(2) + ((y - cy) as i64).pow(2)
+        })
+        .unwrap_or_else(get_primary_work_area)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::WorkArea;
     use std::ptr;
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT, RECT};
+    use windows_sys::Win32::Foundation::{
+        BOOL, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, LPARAM, POINT, RECT,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -30,6 +84,8 @@ mod imp {
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST,
         SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -45,7 +101,19 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn get_work_area() -> WorkArea {
+    pub fn acquire_single_instance() -> bool {
+        let name = to_wide("Local\\io.todoru.desktop.singleton");
+        unsafe {
+            let h = CreateMutexW(ptr::null(), 1, name.as_ptr());
+            if h.is_null() {
+                return true;
+            }
+            // Keep mutex handle alive for the lifetime of the process
+            GetLastError() != ERROR_ALREADY_EXISTS
+        }
+    }
+
+    pub fn get_primary_work_area() -> WorkArea {
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -71,6 +139,43 @@ mod imp {
         WorkArea::default()
     }
 
+    unsafe extern "system" fn enum_mon_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(data as *mut Vec<WorkArea>) };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut info) } != 0 {
+            let r = info.rcWork;
+            list.push(WorkArea {
+                left: r.left,
+                top: r.top,
+                width: (r.right - r.left).max(320),
+                height: (r.bottom - r.top).max(240),
+            });
+        }
+        1
+    }
+
+    pub fn list_monitors() -> Vec<WorkArea> {
+        let mut list: Vec<WorkArea> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(
+                ptr::null_mut(),
+                ptr::null(),
+                Some(enum_mon_proc),
+                (&mut list as *mut Vec<WorkArea>) as LPARAM,
+            );
+        }
+        if list.is_empty() {
+            list.push(get_primary_work_area());
+        }
+        list
+    }
+
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
@@ -81,7 +186,10 @@ mod imp {
         None
     }
 
-    /// Hide window from Windows taskbar & Alt+Tab while keeping it topmost.
+    pub fn is_lbutton_down() -> bool {
+        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+    }
+
     pub fn apply_tool_window_style(title: &str) {
         let wide = to_wide(title);
         unsafe {
@@ -104,7 +212,6 @@ mod imp {
         }
     }
 
-    /// Native Win32 clipboard copy (instant, zero console flash).
     pub fn copy_text_to_clipboard(text: &str) -> bool {
         let wide = to_wide(text);
         let bytes = wide.len() * std::mem::size_of::<u16>();
@@ -190,7 +297,7 @@ mod imp {
                 }
             } else {
                 let res = RegDeleteValueW(hkey, val_w.as_ptr());
-                res == ERROR_SUCCESS || res == 2 // ERROR_FILE_NOT_FOUND
+                res == ERROR_SUCCESS || res == 2
             };
             RegCloseKey(hkey);
             ok
@@ -202,12 +309,24 @@ mod imp {
 mod imp {
     use super::WorkArea;
 
-    pub fn get_work_area() -> WorkArea {
+    pub fn acquire_single_instance() -> bool {
+        true
+    }
+
+    pub fn get_primary_work_area() -> WorkArea {
         WorkArea::default()
+    }
+
+    pub fn list_monitors() -> Vec<WorkArea> {
+        vec![WorkArea::default()]
     }
 
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
+    }
+
+    pub fn is_lbutton_down() -> bool {
+        false
     }
 
     pub fn apply_tool_window_style(_title: &str) {}
@@ -226,6 +345,7 @@ mod imp {
 }
 
 pub use imp::{
-    apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos, get_work_area,
-    is_autostart_enabled, set_autostart_enabled,
+    acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos,
+    get_primary_work_area, is_autostart_enabled, is_lbutton_down, list_monitors,
+    set_autostart_enabled,
 };

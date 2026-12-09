@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.view.View
 import android.widget.RemoteViews
 
 class TodoruWidgetProvider : AppWidgetProvider() {
@@ -18,9 +17,12 @@ class TodoruWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         SyncWorker.ensurePeriodic(context)
+        SyncWorker.enqueueNow(context)
         for (id in appWidgetIds) {
             updateWidget(context, appWidgetManager, id)
         }
+        @Suppress("DEPRECATION")
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_list)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -31,6 +33,7 @@ class TodoruWidgetProvider : AppWidgetProvider() {
                 val store = TodoruStore(context)
                 store.toggleDoneLocal(todoId)
                 notifyAllWidgets(context)
+                FloatingEdgeService.notifyRefresh(context)
                 SyncWorker.enqueueNow(context)
             }
             ACTION_REFRESH -> {
@@ -56,21 +59,16 @@ class TodoruWidgetProvider : AppWidgetProvider() {
         }
 
         private fun updateWidget(context: Context, mgr: AppWidgetManager, widgetId: Int) {
-            val store = TodoruStore(context)
             val views = RemoteViews(context.packageName, R.layout.widget_todoru)
 
-            views.setViewVisibility(
-                R.id.widget_offline_dot,
-                if (store.isOffline()) View.VISIBLE else View.GONE
-            )
-
-            // Attach scrollable RemoteViewsService
+            // Attach scrollable RemoteViewsService + clickable empty state
             val svcIntent = Intent(context, TodoruWidgetService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
             }
             @Suppress("DEPRECATION")
             views.setRemoteAdapter(R.id.widget_list, svcIntent)
+            views.setEmptyView(R.id.widget_list, R.id.widget_empty_tap)
 
             // Row click template -> toggle done immediately on home screen
             val toggleIntent = Intent(context, TodoruWidgetProvider::class.java).apply {
@@ -108,9 +106,9 @@ class TodoruWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.btn_widget_refresh, refreshPi)
 
-            // Empty top spacer -> open main app
+            // Tap root, top area, or empty center -> open MainActivity cleanly!
             val openIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val openPi = PendingIntent.getActivity(
                 context,
@@ -118,7 +116,9 @@ class TodoruWidgetProvider : AppWidgetProvider() {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            views.setOnClickPendingIntent(R.id.widget_root, openPi)
             views.setOnClickPendingIntent(R.id.widget_open_area, openPi)
+            views.setOnClickPendingIntent(R.id.widget_empty_tap, openPi)
 
             mgr.updateAppWidget(widgetId, views)
         }
