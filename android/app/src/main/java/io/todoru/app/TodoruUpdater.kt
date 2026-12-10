@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -40,6 +39,16 @@ object TodoruUpdater {
         val r = parseDailyVersion(remote) ?: return false
         val c = parseDailyVersion(current) ?: return true
         return if (r.first != c.first) r.first > c.first else r.second > c.second
+    }
+
+    fun parseReleaseTagFromLocation(location: String?): String? {
+        if (location.isNullOrBlank()) return null
+        val marker = "/releases/tag/"
+        val idx = location.lastIndexOf(marker)
+        if (idx < 0) return null
+        val rest = location.substring(idx + marker.length)
+        val tag = rest.substringBefore('?').substringBefore('#').substringBefore('/').trim()
+        return tag.takeIf { it.isNotEmpty() }
     }
 
     fun lookupChecksum(checksumsText: String, assetName: String): String? {
@@ -77,6 +86,50 @@ object TodoruUpdater {
         return Proxy(type, InetSocketAddress.createUnresolved(host, port))
     }
 
+    /**
+     * Probe `https://github.com/<repo>/releases/latest` with redirects disabled and read the tag
+     * from the `Location` header. Completely avoids `api.github.com` 60 req/hr IP rate limits.
+     */
+    private fun fetchLatestTagWithFallback(proxyRaw: String, currentVer: String): String {
+        val ua = "todoru-android/$currentVer"
+        val req = Request.Builder()
+            .url("https://github.com/$GITHUB_REPO/releases/latest")
+            .header("User-Agent", ua)
+            .get()
+            .build()
+
+        // 1) Try configured proxy first (fast 3s connect timeout)
+        parseProxy(proxyRaw)?.let { proxy ->
+            try {
+                val proxied = OkHttpClient.Builder()
+                    .proxy(proxy)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .connectTimeout(3, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build()
+                proxied.newCall(req).execute().use { resp ->
+                    parseReleaseTagFromLocation(resp.header("Location"))?.let { return it }
+                }
+            } catch (_: Exception) {
+                // Fall through to direct connection
+            }
+        }
+
+        // 2) Fallback to direct connection
+        val direct = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+        direct.newCall(req).execute().use { resp ->
+            parseReleaseTagFromLocation(resp.header("Location"))?.let { return it }
+            throw IOException("GitHub HTTP ${resp.code}")
+        }
+    }
+
     private fun fetchBytesWithProxyFallback(
         proxyRaw: String,
         url: String,
@@ -86,7 +139,6 @@ object TodoruUpdater {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", ua)
-            .header("Accept", "application/vnd.github+json")
             .get()
             .build()
 
@@ -96,7 +148,7 @@ object TodoruUpdater {
                 val proxied = OkHttpClient.Builder()
                     .proxy(proxy)
                     .connectTimeout(3, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS)
+                    .readTimeout(90, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .build()
                 proxied.newCall(req).execute().use { resp ->
@@ -113,7 +165,7 @@ object TodoruUpdater {
         val direct = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
         direct.newCall(req).execute().use { resp ->
@@ -125,30 +177,16 @@ object TodoruUpdater {
     }
 
     fun checkLatest(currentVer: String, proxyRaw: String): ReleaseUpdate? {
-        val url = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
-        val body = fetchBytesWithProxyFallback(proxyRaw, url, currentVer).toString(Charsets.UTF_8)
-        val json = JSONObject(body)
-        val tag = json.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
-        if (!isNewerVersion(currentVer, tag)) return null
+        val tag = fetchLatestTagWithFallback(proxyRaw, currentVer)
+        val version = tag.trim().removePrefix("v").removePrefix("V")
+        if (!isNewerVersion(currentVer, version)) return null
 
-        val assets = json.optJSONArray("assets") ?: return null
-        var apkName: String? = null
-        var apkUrl: String? = null
-        var checksumsUrl: String? = null
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            val name = a.optString("name", "")
-            val dl = a.optString("browser_download_url", "")
-            if (name.startsWith("todoru-android-") && name.endsWith(".apk")) {
-                apkName = name
-                apkUrl = dl
-            } else if (name == "checksums.txt") {
-                checksumsUrl = dl
-            }
-        }
-        if (apkName == null || apkUrl.isNullOrEmpty()) return null
+        val apkName = "todoru-android-$version.apk"
+        val apkUrl = "https://github.com/$GITHUB_REPO/releases/download/$tag/$apkName"
+        val checksumsUrl = "https://github.com/$GITHUB_REPO/releases/download/$tag/checksums.txt"
+
         return ReleaseUpdate(
-            version = tag,
+            version = version,
             assetName = apkName,
             downloadUrl = apkUrl,
             checksumsUrl = checksumsUrl

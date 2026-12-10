@@ -249,6 +249,18 @@ pub fn is_newer_version(local: &str, remote: &str) -> bool {
     }
 }
 
+/// Extracts the release tag (e.g. `v261210-2`) from a GitHub `/releases/latest` 302 `Location` header.
+pub fn parse_release_tag_from_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    let (_, after) = trimmed.rsplit_once("/releases/tag/")?;
+    let tag = after
+        .split(['?', '#', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(tag.to_string())
+}
+
 /// Finds the expected SHA-256 hex digest for `filename` in a standard `sha256sum` file.
 pub fn lookup_checksum(checksums_text: &str, filename: &str) -> Option<String> {
     for line in checksums_text.lines() {
@@ -277,6 +289,24 @@ mod tests {
         assert!(!is_newer_version("261209-10", "v261209-10"));
         assert!(!is_newer_version("261209-10", "v261209-9"));
         assert!(!is_newer_version("dev", "v261209-10"));
+    }
+
+    #[test]
+    fn parses_release_tag_from_location_header() {
+        assert_eq!(
+            parse_release_tag_from_location(
+                "https://github.com/Majowaveon/todoru/releases/tag/v261210-2"
+            ),
+            Some("v261210-2".to_string())
+        );
+        assert_eq!(
+            parse_release_tag_from_location("/Majowaveon/todoru/releases/tag/v261210-3?foo=1"),
+            Some("v261210-3".to_string())
+        );
+        assert_eq!(
+            parse_release_tag_from_location("https://github.com/Majowaveon/todoru/releases"),
+            None
+        );
     }
 
     #[test]

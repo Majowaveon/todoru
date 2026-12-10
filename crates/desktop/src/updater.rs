@@ -1,11 +1,12 @@
 use crate::platform::release_single_instance;
-use reqwest::{Client, Proxy, Response};
-use serde::Deserialize;
+use reqwest::{Client, Proxy, Response, redirect};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use todoru_core::{BUILD_VERSION, GITHUB_REPO, is_newer_version, lookup_checksum};
+use todoru_core::{
+    BUILD_VERSION, GITHUB_REPO, is_newer_version, lookup_checksum, parse_release_tag_from_location,
+};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -33,19 +34,7 @@ pub enum UpdateCommand {
     Configure { auto_update: bool, proxy: String },
 }
 
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
-}
-
-/// Remove leftover `.old.exe` left behind after a silent self-update.
+/// Remove leftover `.old` / `.new` files left behind after a silent self-update.
 pub fn cleanup_old_binary() {
     if let Ok(cur) = std::env::current_exe() {
         let old = old_exe_path(&cur);
@@ -112,24 +101,16 @@ pub fn spawn_update_worker(
             let mut proxy = initial_proxy;
             let mut pending_info: Option<UpdateInfo> = None;
 
-            // Initial silent check 8 seconds after startup so startup remains instant
-            let first_delay = tokio::time::sleep(Duration::from_secs(8));
-            tokio::pin!(first_delay);
-            let mut first_done = false;
-            let mut periodic = tokio::time::interval(Duration::from_secs(6 * 3600));
-            periodic.tick().await; // consume immediate tick
+            // Initial silent check 8 seconds after startup so startup remains instant.
+            // If a check fails (e.g. offline at boot), retry in 15 min; otherwise every 6 hours.
+            let mut next_check_at = tokio::time::Instant::now() + Duration::from_secs(8);
 
             loop {
                 let trigger_check: bool;
                 let trigger_apply: bool;
 
                 tokio::select! {
-                    _ = &mut first_delay, if !first_done => {
-                        first_done = true;
-                        trigger_check = true;
-                        trigger_apply = false;
-                    }
-                    _ = periodic.tick() => {
+                    _ = tokio::time::sleep_until(next_check_at) => {
                         trigger_check = true;
                         trigger_apply = false;
                     }
@@ -156,18 +137,23 @@ pub fn spawn_update_worker(
                     on_event(UpdateEvent::Checking);
                     match check_latest_release(&proxy).await {
                         Ok(Some(info)) => {
+                            next_check_at = tokio::time::Instant::now() + Duration::from_secs(6 * 3600);
                             pending_info = Some(info.clone());
                             if auto_update || trigger_apply {
-                                download_stage(&proxy, &info, &on_event).await;
+                                if !download_stage(&proxy, &info, &on_event).await {
+                                    next_check_at = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+                                }
                             } else {
                                 on_event(UpdateEvent::Available(info));
                             }
                         }
                         Ok(None) => {
+                            next_check_at = tokio::time::Instant::now() + Duration::from_secs(6 * 3600);
                             pending_info = None;
                             on_event(UpdateEvent::UpToDate);
                         }
                         Err(e) => {
+                            next_check_at = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
                             on_event(UpdateEvent::Error(e));
                         }
                     }
@@ -187,7 +173,7 @@ async fn download_stage(
     proxy: &str,
     info: &UpdateInfo,
     on_event: &Arc<dyn Fn(UpdateEvent) + Send + Sync>,
-) {
+) -> bool {
     on_event(UpdateEvent::Downloading(info.version.clone()));
     match download_and_verify(proxy, info).await {
         Ok(path) => {
@@ -195,9 +181,11 @@ async fn download_stage(
                 path,
                 version: info.version.clone(),
             });
+            true
         }
         Err(e) => {
             on_event(UpdateEvent::Error(e));
+            false
         }
     }
 }
@@ -214,6 +202,59 @@ pub fn normalize_proxy_url(raw: &str) -> Option<String> {
     }
 }
 
+/// Probe `https://github.com/<repo>/releases/latest` with redirects disabled and extract the tag
+/// from the `Location` header. Completely bypasses `api.github.com` 60 req/hr IP rate limits.
+async fn fetch_latest_tag_with_fallback(proxy_raw: &str) -> Result<String, String> {
+    let ua = format!("todoru-desktop/{BUILD_VERSION}");
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+
+    // 1) Try configured proxy first (fast 3s connect timeout)
+    if let Some(proxy_url) = normalize_proxy_url(proxy_raw) {
+        if let Ok(p) = Proxy::all(&proxy_url) {
+            if let Ok(proxied) = Client::builder()
+                .user_agent(&ua)
+                .proxy(p)
+                .redirect(redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(15))
+                .build()
+            {
+                if let Ok(resp) = proxied.get(&url).send().await {
+                    if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+                        if let Some(tag) = parse_release_tag_from_location(loc) {
+                            return Ok(tag);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Fallback to direct connection
+    let direct = Client::builder()
+        .user_agent(&ua)
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("初始化 HTTP 失败: {e}"))?;
+
+    let resp = direct
+        .get(&url)
+        .send()
+        .await
+        .map_err(|_| "无法连接 GitHub（代理与直连均失败）".to_string())?;
+
+    if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+        if let Some(tag) = parse_release_tag_from_location(loc) {
+            return Ok(tag);
+        }
+    }
+
+    Err(format!("解析最新版本失败 (HTTP {})", resp.status().as_u16()))
+}
+
 /// Try fetching `url` via configured proxy (fast 3s connect timeout) first;
 /// if proxy fails or is empty, automatically fall back to direct connection.
 async fn get_with_proxy_fallback(proxy_raw: &str, url: &str) -> Result<Response, String> {
@@ -225,15 +266,10 @@ async fn get_with_proxy_fallback(proxy_raw: &str, url: &str) -> Result<Response,
                 .user_agent(&ua)
                 .proxy(p)
                 .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(90))
                 .build()
             {
-                if let Ok(resp) = proxied
-                    .get(url)
-                    .header("Accept", "application/vnd.github+json")
-                    .send()
-                    .await
-                {
+                if let Ok(resp) = proxied.get(url).send().await {
                     if resp.status().is_success() {
                         return Ok(resp);
                     }
@@ -247,13 +283,12 @@ async fn get_with_proxy_fallback(proxy_raw: &str, url: &str) -> Result<Response,
         .user_agent(&ua)
         .no_proxy()
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| format!("初始化 HTTP 失败: {e}"))?;
 
     let resp = direct
         .get(url)
-        .header("Accept", "application/vnd.github+json")
         .send()
         .await
         .map_err(|_| "无法连接 GitHub（代理与直连均失败）".to_string())?;
@@ -265,38 +300,22 @@ async fn get_with_proxy_fallback(proxy_raw: &str, url: &str) -> Result<Response,
 }
 
 async fn check_latest_release(proxy: &str) -> Result<Option<UpdateInfo>, String> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let resp = get_with_proxy_fallback(proxy, &url).await?;
-    let rel = resp
-        .json::<GithubRelease>()
-        .await
-        .map_err(|_| "解析 Release 元数据失败".to_string())?;
-
-    let version = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let tag = fetch_latest_tag_with_fallback(proxy).await?;
+    let version = tag.trim().trim_start_matches(['v', 'V']).to_string();
     if !is_newer_version(BUILD_VERSION, &version) {
         return Ok(None);
     }
 
-    let asset = rel
-        .assets
-        .iter()
-        .find(|a| {
-            (a.name.starts_with("todoru-portable-windows-x86_64")
-                || a.name.starts_with("todoru-desktop-windows-x86_64"))
-                && a.name.ends_with(".exe")
-        })
-        .ok_or_else(|| "Release 中未找到 Windows 桌面端产物".to_string())?;
-
-    let checksums_url = rel
-        .assets
-        .iter()
-        .find(|a| a.name == "checksums.txt")
-        .map(|a| a.browser_download_url.clone());
+    let asset_name = format!("todoru-portable-windows-x86_64-{version}.exe");
+    let download_url =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}");
+    let checksums_url =
+        Some(format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/checksums.txt"));
 
     Ok(Some(UpdateInfo {
         version,
-        asset_name: asset.name.clone(),
-        download_url: asset.browser_download_url.clone(),
+        asset_name,
+        download_url,
         checksums_url,
     }))
 }

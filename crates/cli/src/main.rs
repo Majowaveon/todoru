@@ -1,7 +1,6 @@
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
-use reqwest::{Certificate, Client, Proxy};
-use serde::Deserialize;
+use reqwest::{Certificate, Client, Proxy, redirect};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -9,6 +8,7 @@ use todoru_core::{
     BUILD_VERSION, ClientConfig, ConnectionUri, CreateTodoRequest, DEFAULT_PROXY_URL, GITHUB_REPO,
     SyncResponse, TodoItem, UpdateTodoRequest, UserProfile, clamp_priority, is_newer_version,
     lookup_checksum, normalize_server_url, now_ms, parse_priority_prefix,
+    parse_release_tag_from_location,
 };
 
 #[derive(Debug, Parser)]
@@ -411,16 +411,54 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-struct GhRelease {
-    tag_name: String,
-    assets: Vec<GhAsset>,
-}
+/// Probe `https://github.com/<repo>/releases/latest` with redirects disabled and extract the tag
+/// from the `Location` header (bypasses `api.github.com` 60 req/hr unauthenticated IP rate limit).
+async fn github_latest_tag_with_fallback(
+    proxy_raw: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let ua = format!("todoru-cli/{BUILD_VERSION}");
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    let proxy_clean = proxy_raw.trim();
+    if !proxy_clean.is_empty() {
+        let proxy_url = if proxy_clean.contains("://") {
+            proxy_clean.to_string()
+        } else {
+            format!("http://{proxy_clean}")
+        };
+        if let Ok(p) = Proxy::all(&proxy_url) {
+            if let Ok(c) = Client::builder()
+                .user_agent(&ua)
+                .proxy(p)
+                .redirect(redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(15))
+                .build()
+            {
+                if let Ok(r) = c.get(&url).send().await {
+                    if let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok()) {
+                        if let Some(tag) = parse_release_tag_from_location(loc) {
+                            return Ok(tag);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-#[derive(Debug, Deserialize)]
-struct GhAsset {
-    name: String,
-    browser_download_url: String,
+    let direct = Client::builder()
+        .user_agent(&ua)
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let resp = direct.get(&url).send().await?;
+    if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+        if let Some(tag) = parse_release_tag_from_location(loc) {
+            return Ok(tag);
+        }
+    }
+    Err(format!("GitHub HTTP {} (missing release redirect)", resp.status()).into())
 }
 
 async fn github_get_with_fallback(
@@ -440,15 +478,10 @@ async fn github_get_with_fallback(
                 .user_agent(&ua)
                 .proxy(p)
                 .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(60))
+                .timeout(Duration::from_secs(90))
                 .build()
             {
-                if let Ok(r) = c
-                    .get(url)
-                    .header("Accept", "application/vnd.github+json")
-                    .send()
-                    .await
-                {
+                if let Ok(r) = c.get(url).send().await {
                     if r.status().is_success() {
                         return Ok(r);
                     }
@@ -461,13 +494,9 @@ async fn github_get_with_fallback(
         .user_agent(&ua)
         .no_proxy()
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(90))
         .build()?;
-    let resp = direct
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
+    let resp = direct.get(url).send().await?;
     if !resp.status().is_success() {
         return Err(format!("GitHub HTTP {}", resp.status()).into());
     }
@@ -479,9 +508,8 @@ async fn run_self_update(
     check_only: bool,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let rel: GhRelease = github_get_with_fallback(proxy, &url).await?.json().await?;
-    let latest = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let tag = github_latest_tag_with_fallback(proxy).await?;
+    let latest = tag.trim().trim_start_matches(['v', 'V']).to_string();
     let newer = is_newer_version(BUILD_VERSION, &latest);
 
     if check_only || !newer {
@@ -502,28 +530,26 @@ async fn run_self_update(
         return Ok(());
     }
 
-    let asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.starts_with("todoru-cli-windows-x86_64") && a.name.ends_with(".exe"))
-        .ok_or("no Windows CLI asset found in latest release")?;
+    let asset_name = format!("todoru-cli-windows-x86_64-{latest}.exe");
+    let download_url =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}");
+    let checksums_url =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/checksums.txt");
 
-    let bytes = github_get_with_fallback(proxy, &asset.browser_download_url)
+    let bytes = github_get_with_fallback(proxy, &download_url)
         .await?
         .bytes()
         .await?;
 
-    if let Some(cs) = rel.assets.iter().find(|a| a.name == "checksums.txt") {
-        let cs_text = github_get_with_fallback(proxy, &cs.browser_download_url)
-            .await?
-            .text()
-            .await?;
-        if let Some(expected) = lookup_checksum(&cs_text, &asset.name) {
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let actual = hex::encode(hasher.finalize());
-            if actual != expected {
-                return Err("SHA-256 checksum mismatch".into());
+    if let Ok(cs_resp) = github_get_with_fallback(proxy, &checksums_url).await {
+        if let Ok(cs_text) = cs_resp.text().await {
+            if let Some(expected) = lookup_checksum(&cs_text, &asset_name) {
+                let mut hasher = Sha256::new();
+                hasher.update(&bytes);
+                let actual = hex::encode(hasher.finalize());
+                if actual != expected {
+                    return Err("SHA-256 checksum mismatch".into());
+                }
             }
         }
     }
