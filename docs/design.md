@@ -34,8 +34,12 @@
   - Multiline items display only the first line followed by `···` when collapsed.
   - **Single-click** any active task text to expand and edit inline in-place (zero vertical baseline shift); clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
 - **Single-Level Sub-Todos (Single-Open Accordion + Pin-Expanded Groups, Zero Persistent Empty Input)**:
-  - Strict **1-level hierarchy** (`parent_id`); unpinned groups follow single-open accordion (at most 1 unpinned group expanded at a time), while any parent with sub-todos can be **pinned permanently expanded** via its trailing thumbtack icon (placed right before the trash icon, persisted locally across restarts).
-  - **Select to expand**: clicking an unpinned parent with sub-todos (or its `2/5 ▾` badge) toggles its expanded children with **no dangling empty input row**; double-clicking the parent title edits it inline (normal todos & sub-todos remain single-click to edit). Pinned parents stay expanded until unpinned via their thumbtack icon.
+  - Strict **1-level hierarchy** (`parent_id`); unpinned groups follow single-open accordion (at most 1 unpinned group expanded at a time), while any parent with sub-todos can be **pinned permanently expanded** via its trailing thumbtack icon (persisted locally across restarts).
+  - **Unified Row Hover & Zero-Jitter Trailing Order** (left → right: `[n/m]` `[📌]` `[+]` `[🗑]`):
+    - `n/m` is pure static progress text (no highlight, not clickable, shown only when sub-todos exist).
+    - `📌` pin-expand thumbtack (shown only when sub-todos exist) sits to the left of `+`; `+` and `🗑` occupy fixed right-end columns aligned vertically across all rows so nothing ever jumps on hover.
+    - Hovering anywhere on a row lights up a unified soft white background highlight without flickering across child controls.
+  - **Select to expand**: clicking an unpinned parent title toggles its expanded children with **no dangling empty input row**; double-clicking the parent title edits it inline (normal todos & sub-todos remain single-click to edit). Pinned parents stay expanded until unpinned via their thumbtack icon.
   - **Trailing `+` on every active row**: clicking `+` on a parent/normal row opens an on-demand focused sub-todo input at the end of that group; clicking `+` on a child row inserts an on-demand focused sibling input directly underneath it. Empty `Enter`, `Esc`, clicking away, or losing OS foreground immediately dismisses the temporary input row so zero empty inputs ever linger.
   - **Manual parent completion**: completing all sub-todos never auto-archives the parent (long-running tasks remain open until you manually check the parent).
   - Completed sub-todos archive immediately into the bottom `▾` history prefixed with `Parent / Sub`.

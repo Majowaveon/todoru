@@ -687,14 +687,23 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         spacing: 1px;
 
-                        // Active tasks (top-level + single-open accordion children + inline sub-todo input)
+                        // Active tasks (top-level + single-open accordion children + on-demand sub-todo input)
                         for item in root.active-items: row := Rectangle {
                             property <bool> is-editing: !item.is-sub-input && root.editing-id == item.id;
+                            property <bool> row-hovered: !item.is-sub-input && (
+                                row-touch.has-hover
+                                || prio-touch.has-hover
+                                || chk-touch.has-hover
+                                || text-click.has-hover
+                                || pin-row-touch.has-hover
+                                || addsub-touch.has-hover
+                                || del-touch.has-hover
+                            );
                             height: item.is-sub-input ? 28px
                                 : ((is-editing && root.editing-lines > 1) ? min(148px, root.editing-lines * 20px + 14px) : 32px);
                             border-radius: 6px;
                             background: item.is-sub-input ? (root.sub-input-focused ? #FFFFFF0D : transparent)
-                                : (is-editing ? #FFFFFF16 : (row-touch.has-hover ? #FFFFFF0D : transparent));
+                                : (is-editing ? #FFFFFF16 : (row-hovered ? #FFFFFF0F : transparent));
 
                             // Subtle vertical tree guide for expanded children & inline sub-input
                             if item.is-sub: Rectangle {
@@ -767,268 +776,258 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if !item.is-sub-input: HorizontalLayout {
+                            // Active row content (kept via `visible` so every child TouchArea stays in scope for `row-hovered`)
+                            Rectangle {
+                                visible: !item.is-sub-input;
                                 width: parent.width;
                                 height: parent.height;
-                                padding-left: item.is-sub ? 18px : 2px;
-                                padding-right: 4px;
-                                spacing: 7px;
+                                background: transparent;
 
-                                // Priority bar (4px wide)
-                                prio-touch := TouchArea {
-                                    width: 8px;
-                                    height: 100%;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        root.cycle-priority(item.id);
-                                    }
-                                    moved => { root.panel-pointer-moved(); }
+                                HorizontalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    padding-left: item.is-sub ? 18px : 2px;
+                                    padding-right: 4px;
+                                    spacing: 6px;
 
-                                    Rectangle {
-                                        x: 1px;
-                                        y: 6px;
-                                        width: 4px;
-                                        height: 20px;
-                                        border-radius: 2px;
-                                        background: item.priority == 2 ? #F25F5C
-                                            : item.priority == 1 ? #F5A623
-                                            : (prio-touch.has-hover ? #FFFFFF38 : transparent);
-                                    }
-                                }
-
-                                // Complete circle (parents ALWAYS require manual click; shows subtle progress indicator when sub-todos exist)
-                                chk-touch := TouchArea {
-                                    width: 20px;
-                                    height: 100%;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        root.complete-item(item.id);
-                                    }
-                                    moved => { root.panel-pointer-moved(); }
-
-                                    Rectangle {
-                                        x: 2.5px;
-                                        y: 8.5px;
-                                        width: 15px;
-                                        height: 15px;
-                                        border-radius: 7.5px;
-                                        border-width: 1.5px;
-                                        border-color: item.completing ? #3FB950
-                                            : (chk-touch.has-hover ? #3FB950CC
-                                                : (item.sub-total > 0 && item.sub-done >= item.sub-total ? #3FB950AA
-                                                    : (item.sub-total > 0 && item.sub-done > 0 ? #9AA3B2CC : #8A93A299)));
-                                        background: item.completing ? #3FB950 : transparent;
-
-                                        // Subtle inner progress dot for active parent groups with partial/complete sub-todos
-                                        if !item.completing && !chk-touch.has-hover && item.sub-total > 0 && item.sub-done > 0: Rectangle {
-                                            x: 4.5px;
-                                            y: 4.5px;
-                                            width: 6px;
-                                            height: 6px;
-                                            border-radius: 3px;
-                                            background: item.sub-done >= item.sub-total ? #3FB950CC : #3FB95088;
-                                        }
-
-                                        if item.completing || chk-touch.has-hover: Path {
-                                            x: 2.5px;
-                                            y: 2.5px;
-                                            width: 10px;
-                                            height: 10px;
-                                            viewbox-width: 12;
-                                            viewbox-height: 12;
-                                            stroke: item.completing ? #14161A : #3FB95099;
-                                            stroke-width: 1.8px;
-                                            commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
-                                        }
-                                    }
-                                }
-
-                                // Task body: single-click to expand & edit (aligned at exact same baseline — zero jump!)
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: 100%;
-                                    clip: true;
-
-                                    if is-editing: edit-scope := FocusScope {
-                                        width: 100%;
+                                    // Priority bar (4px wide)
+                                    prio-touch := TouchArea {
+                                        width: 8px;
                                         height: 100%;
-
-                                        capture-key-pressed(ev) => {
-                                            if (ev.text == Key.Return && !ev.modifiers.shift) {
-                                                root.commit-edit(item.id, root.editing-text);
-                                                return accept;
-                                            }
-                                            reject
-                                        }
-
-                                        edit-input := TextInput {
-                                            x: 0px;
-                                            y: root.editing-lines > 1 ? 7px : 0px;
-                                            width: parent.width;
-                                            height: root.editing-lines > 1 ? (parent.height - 14px) : parent.height;
-                                            vertical-alignment: root.editing-lines > 1 ? top : center;
-                                            font-size: 13px;
-                                            color: #FFFFFF;
-                                            text <=> root.editing-text;
-                                            single-line: false;
-                                            wrap: word-wrap;
-                                            init => { self.focus(); }
-                                            edited => { root.editing-text-changed(self.text); }
-                                        }
-                                    }
-
-                                    if !is-editing: text-click := TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: (!item.is-sub && item.sub-total > 0) ? pointer : default;
-                                        moved => { root.panel-pointer-moved(); }
                                         clicked => {
-                                            root.dismiss-sub-input(true);
-                                            if (!item.is-sub && item.sub-total > 0) {
-                                                root.commit-active-edit();
-                                                root.toggle-expand(item.id);
-                                            } else {
-                                                root.start-edit(item.id, item.title);
-                                            }
+                                            root.commit-active-edit();
+                                            root.cycle-priority(item.id);
                                         }
-                                        double-clicked => {
-                                            if (!item.is-sub && item.sub-total > 0) {
-                                                root.start-edit(item.id, item.title);
-                                            }
-                                        }
+                                        moved => { root.panel-pointer-moved(); }
 
-                                        Text {
-                                            width: 100%;
-                                            height: 100%;
-                                            vertical-alignment: center;
-                                            font-size: 13px;
-                                            color: item.completing ? #E6E8EC55 : #E6E8EC;
-                                            text: item.preview;
-                                            overflow: elide;
+                                        Rectangle {
+                                            x: 1px;
+                                            y: 6px;
+                                            width: 4px;
+                                            height: 20px;
+                                            border-radius: 2px;
+                                            background: item.priority == 2 ? #F25F5C
+                                                : item.priority == 1 ? #F5A623
+                                                : (prio-touch.has-hover ? #FFFFFF38 : transparent);
                                         }
                                     }
-                                }
 
-                                // Single-open accordion progress badge ("2/5 ▾" / "2/5 ▴")
-                                if !item.is-sub && item.sub-total > 0: badge-touch := TouchArea {
-                                    width: badge-txt.preferred-width + 8px;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        root.dismiss-sub-input(true);
-                                        root.toggle-expand(item.id);
+                                    // Complete circle (parents ALWAYS require manual click; shows subtle progress indicator when sub-todos exist)
+                                    chk-touch := TouchArea {
+                                        width: 20px;
+                                        height: 100%;
+                                        clicked => {
+                                            root.commit-active-edit();
+                                            root.complete-item(item.id);
+                                        }
+                                        moved => { root.panel-pointer-moved(); }
+
+                                        Rectangle {
+                                            x: 2.5px;
+                                            y: 8.5px;
+                                            width: 15px;
+                                            height: 15px;
+                                            border-radius: 7.5px;
+                                            border-width: 1.5px;
+                                            border-color: item.completing ? #3FB950
+                                                : (chk-touch.has-hover ? #3FB950CC
+                                                    : (item.sub-total > 0 && item.sub-done >= item.sub-total ? #3FB950AA
+                                                        : (item.sub-total > 0 && item.sub-done > 0 ? #9AA3B2CC : #8A93A299)));
+                                            background: item.completing ? #3FB950 : transparent;
+
+                                            // Subtle inner progress dot for active parent groups with partial/complete sub-todos
+                                            if !item.completing && !chk-touch.has-hover && item.sub-total > 0 && item.sub-done > 0: Rectangle {
+                                                x: 4.5px;
+                                                y: 4.5px;
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 3px;
+                                                background: item.sub-done >= item.sub-total ? #3FB950CC : #3FB95088;
+                                            }
+
+                                            if item.completing || chk-touch.has-hover: Path {
+                                                x: 2.5px;
+                                                y: 2.5px;
+                                                width: 10px;
+                                                height: 10px;
+                                                viewbox-width: 12;
+                                                viewbox-height: 12;
+                                                stroke: item.completing ? #14161A : #3FB95099;
+                                                stroke-width: 1.8px;
+                                                commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                            }
+                                        }
                                     }
-                                    moved => { root.panel-pointer-moved(); }
 
+                                    // Task body: single-click to expand (parent) or edit (leaf); double-click parent to edit
                                     Rectangle {
-                                        y: 7px;
-                                        width: parent.width;
-                                        height: 18px;
-                                        border-radius: 4px;
-                                        background: badge-touch.has-hover ? #FFFFFF14 : (item.expanded ? #FFFFFF0B : transparent);
+                                        horizontal-stretch: 1;
+                                        height: 100%;
+                                        clip: true;
 
-                                        badge-txt := Text {
+                                        if is-editing: edit-scope := FocusScope {
                                             width: 100%;
                                             height: 100%;
-                                            horizontal-alignment: center;
+
+                                            capture-key-pressed(ev) => {
+                                                if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                                    root.commit-edit(item.id, root.editing-text);
+                                                    return accept;
+                                                }
+                                                reject
+                                            }
+
+                                            edit-input := TextInput {
+                                                x: 0px;
+                                                y: root.editing-lines > 1 ? 7px : 0px;
+                                                width: parent.width;
+                                                height: root.editing-lines > 1 ? (parent.height - 14px) : parent.height;
+                                                vertical-alignment: root.editing-lines > 1 ? top : center;
+                                                font-size: 13px;
+                                                color: #FFFFFF;
+                                                text <=> root.editing-text;
+                                                single-line: false;
+                                                wrap: word-wrap;
+                                                init => { self.focus(); }
+                                                edited => { root.editing-text-changed(self.text); }
+                                            }
+                                        }
+
+                                        text-click := TouchArea {
+                                            visible: !is-editing;
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: (!item.is-sub && item.sub-total > 0) ? pointer : default;
+                                            moved => { root.panel-pointer-moved(); }
+                                            clicked => {
+                                                root.dismiss-sub-input(true);
+                                                if (!item.is-sub && item.sub-total > 0) {
+                                                    root.commit-active-edit();
+                                                    root.toggle-expand(item.id);
+                                                } else {
+                                                    root.start-edit(item.id, item.title);
+                                                }
+                                            }
+                                            double-clicked => {
+                                                if (!item.is-sub && item.sub-total > 0) {
+                                                    root.start-edit(item.id, item.title);
+                                                }
+                                            }
+
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                vertical-alignment: center;
+                                                font-size: 13px;
+                                                color: item.completing ? #E6E8EC55 : #E6E8EC;
+                                                text: item.preview;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    // Trailing actions (strictly ordered left -> right: [n/m] [📌] [+] [🗑], fixed slots = ZERO jitter!)
+                                    HorizontalLayout {
+                                        spacing: 2px;
+
+                                        // Pure static progress text "n/m" (no highlight, not clickable; only for parents with sub-todos)
+                                        if !item.is-sub && item.sub-total > 0: Text {
                                             vertical-alignment: center;
                                             font-size: 10.5px;
-                                            color: item.sub-done >= item.sub-total ? #3FB950CC
-                                                : (badge-touch.has-hover || item.expanded ? #D8DEE9CC : #9AA3B288);
-                                            text: item.sub-done + "/" + item.sub-total + (item.expanded ? " ▴" : " ▾");
+                                            color: item.sub-done >= item.sub-total ? #3FB950CC : #9AA3B288;
+                                            text: item.sub-done + "/" + item.sub-total;
                                         }
-                                    }
-                                }
 
-                                // Hover '+' icon at the end of EVERY active row:
-                                // - On parent/normal row: adds a new sub-todo under this row
-                                // - On sub-todo row: adds a sibling sub-todo right below this row
-                                addsub-touch := TouchArea {
-                                    width: (row-touch.has-hover || addsub-touch.has-hover || is-editing) ? 20px : 0px;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        if (item.is-sub) {
-                                            root.start-add-sub(item.parent-id, item.id);
-                                        } else {
-                                            root.start-add-sub(item.id, "");
+                                        // Fixed-slot thumbtack pin button (only occupies space on parents with sub-todos)
+                                        pin-row-touch := TouchArea {
+                                            visible: !item.is-sub && item.sub-total > 0;
+                                            width: (!item.is-sub && item.sub-total > 0) ? 20px : 0px;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.commit-active-edit();
+                                                root.dismiss-sub-input(true);
+                                                root.toggle-pin-expand(item.id);
+                                            }
+                                            moved => { root.panel-pointer-moved(); }
+
+                                            if item.pin-expanded: Path {
+                                                x: 4px;
+                                                y: 10px;
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 16;
+                                                viewbox-height: 16;
+                                                fill: pin-row-touch.has-hover ? #FFFFFF : #E6E8ECCC;
+                                                commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z";
+                                            }
+
+                                            if !item.pin-expanded && (row-hovered || is-editing): Path {
+                                                x: 4px;
+                                                y: 10px;
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 16;
+                                                viewbox-height: 16;
+                                                stroke: pin-row-touch.has-hover ? #E6E8EC : #FFFFFF55;
+                                                stroke-width: 1.3px;
+                                                fill: transparent;
+                                                commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z M 8 9 L 8 15";
+                                            }
                                         }
-                                    }
-                                    moved => { root.panel-pointer-moved(); }
 
-                                    if row-touch.has-hover || addsub-touch.has-hover || is-editing: Path {
-                                        x: 4px;
-                                        y: 10px;
-                                        width: 12px;
-                                        height: 12px;
-                                        viewbox-width: 12;
-                                        viewbox-height: 12;
-                                        stroke: addsub-touch.has-hover ? #3FB950 : #FFFFFF55;
-                                        stroke-width: 1.4px;
-                                        commands: "M 6 2 L 6 10 M 2 6 L 10 6";
-                                    }
-                                }
+                                        // Fixed-slot '+' button (aligned vertically across ALL active rows, never jumps!)
+                                        addsub-touch := TouchArea {
+                                            width: 20px;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.commit-active-edit();
+                                                if (item.is-sub) {
+                                                    root.start-add-sub(item.parent-id, item.id);
+                                                } else {
+                                                    root.start-add-sub(item.id, "");
+                                                }
+                                            }
+                                            moved => { root.panel-pointer-moved(); }
 
-                                // Pin-expanded thumbtack icon (right before trash icon) on parent rows with sub-todos
-                                if !item.is-sub && item.sub-total > 0: pin-row-touch := TouchArea {
-                                    width: (item.pin-expanded || row-touch.has-hover || pin-row-touch.has-hover || is-editing) ? 20px : 0px;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        root.dismiss-sub-input(true);
-                                        root.toggle-pin-expand(item.id);
-                                    }
-                                    moved => { root.panel-pointer-moved(); }
+                                            if row-hovered || is-editing: Path {
+                                                x: 4px;
+                                                y: 10px;
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 12;
+                                                viewbox-height: 12;
+                                                stroke: addsub-touch.has-hover ? #3FB950 : #FFFFFF55;
+                                                stroke-width: 1.4px;
+                                                commands: "M 6 2 L 6 10 M 2 6 L 10 6";
+                                            }
+                                        }
 
-                                    if item.pin-expanded: Path {
-                                        x: 4px;
-                                        y: 10px;
-                                        width: 12px;
-                                        height: 12px;
-                                        viewbox-width: 16;
-                                        viewbox-height: 16;
-                                        fill: pin-row-touch.has-hover ? #FFFFFF : #E6E8ECCC;
-                                        commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z";
-                                    }
+                                        // Fixed-slot trash icon (flush far right, aligned across all active & completed rows)
+                                        del-touch := TouchArea {
+                                            width: 22px;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.commit-active-edit();
+                                                root.delete-item(item.id);
+                                            }
+                                            moved => { root.panel-pointer-moved(); }
 
-                                    if !item.pin-expanded && (row-touch.has-hover || pin-row-touch.has-hover || is-editing): Path {
-                                        x: 4px;
-                                        y: 10px;
-                                        width: 12px;
-                                        height: 12px;
-                                        viewbox-width: 16;
-                                        viewbox-height: 16;
-                                        stroke: pin-row-touch.has-hover ? #E6E8EC : #FFFFFF55;
-                                        stroke-width: 1.3px;
-                                        fill: transparent;
-                                        commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z M 8 9 L 8 15";
-                                    }
-                                }
-
-                                // Trash icon (flush far right, aligned across all rows)
-                                del-touch := TouchArea {
-                                    width: 22px;
-                                    height: 100%;
-                                    clicked => {
-                                        root.commit-active-edit();
-                                        root.delete-item(item.id);
-                                    }
-                                    moved => { root.panel-pointer-moved(); }
-
-                                    if row-touch.has-hover || del-touch.has-hover || is-editing: Path {
-                                        x: 5px;
-                                        y: 10px;
-                                        width: 12px;
-                                        height: 12px;
-                                        viewbox-width: 14;
-                                        viewbox-height: 14;
-                                        stroke: del-touch.has-hover ? #F25F5C : #FFFFFF55;
-                                        stroke-width: 1.3px;
-                                        fill: transparent;
-                                        commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                            if row-hovered || is-editing: Path {
+                                                x: 5px;
+                                                y: 10px;
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 14;
+                                                viewbox-height: 14;
+                                                stroke: del-touch.has-hover ? #F25F5C : #FFFFFF55;
+                                                stroke-width: 1.3px;
+                                                fill: transparent;
+                                                commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1078,10 +1077,13 @@ export component AppWindow inherits Window {
                             spacing: 1px;
                             padding-top: 2px;
 
-                            for crow in root.completed-rows: Rectangle {
+                            for crow in root.completed-rows: done-row := Rectangle {
+                                property <bool> done-hovered: !crow.is-header && (
+                                    done-touch.has-hover || unchk.has-hover || del-done.has-hover
+                                );
                                 height: crow.is-header ? 18px : 32px;
                                 border-radius: 6px;
-                                background: (!crow.is-header && done-touch.has-hover) ? #FFFFFF08 : transparent;
+                                background: done-hovered ? #FFFFFF0B : transparent;
 
                                 if crow.is-header: HorizontalLayout {
                                     padding-left: 10px;
@@ -1110,79 +1112,87 @@ export component AppWindow inherits Window {
                                     moved => { root.panel-pointer-moved(); }
                                 }
 
-                                if !crow.is-header: HorizontalLayout {
+                                Rectangle {
+                                    visible: !crow.is-header;
                                     width: parent.width;
                                     height: parent.height;
-                                    padding-left: 2px;
-                                    padding-right: 4px;
-                                    spacing: 7px;
+                                    background: transparent;
 
-                                    Rectangle {
-                                        width: 8px;
-                                        height: 100%;
-                                    }
-
-                                    unchk := TouchArea {
-                                        width: 20px;
-                                        height: 100%;
-                                        clicked => { root.restore-item(crow.id); }
-                                        moved => { root.panel-pointer-moved(); }
+                                    HorizontalLayout {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        padding-left: 2px;
+                                        padding-right: 4px;
+                                        spacing: 6px;
 
                                         Rectangle {
-                                            x: 2.5px;
-                                            y: 8.5px;
-                                            width: 15px;
-                                            height: 15px;
-                                            border-radius: 7.5px;
-                                            background: unchk.has-hover ? #FFFFFF55 : #FFFFFF2E;
+                                            width: 8px;
+                                            height: 100%;
+                                        }
 
-                                            Path {
+                                        unchk := TouchArea {
+                                            width: 20px;
+                                            height: 100%;
+                                            clicked => { root.restore-item(crow.id); }
+                                            moved => { root.panel-pointer-moved(); }
+
+                                            Rectangle {
                                                 x: 2.5px;
-                                                y: 2.5px;
-                                                width: 10px;
-                                                height: 10px;
-                                                viewbox-width: 12;
-                                                viewbox-height: 12;
-                                                stroke: #14161A;
-                                                stroke-width: 1.8px;
-                                                commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                                y: 8.5px;
+                                                width: 15px;
+                                                height: 15px;
+                                                border-radius: 7.5px;
+                                                background: unchk.has-hover ? #FFFFFF55 : #FFFFFF2E;
+
+                                                Path {
+                                                    x: 2.5px;
+                                                    y: 2.5px;
+                                                    width: 10px;
+                                                    height: 10px;
+                                                    viewbox-width: 12;
+                                                    viewbox-height: 12;
+                                                    stroke: #14161A;
+                                                    stroke-width: 1.8px;
+                                                    commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                                }
                                             }
                                         }
-                                    }
 
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 100%;
-                                        clip: true;
-
-                                        Text {
-                                            width: 100%;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
                                             height: 100%;
-                                            vertical-alignment: center;
-                                            font-size: 13px;
-                                            color: #E6E8EC55;
-                                            text: crow.preview;
-                                            overflow: elide;
+                                            clip: true;
+
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                vertical-alignment: center;
+                                                font-size: 13px;
+                                                color: #E6E8EC55;
+                                                text: crow.preview;
+                                                overflow: elide;
+                                            }
                                         }
-                                    }
 
-                                    del-done := TouchArea {
-                                        width: 22px;
-                                        height: 100%;
-                                        clicked => { root.delete-item(crow.id); }
-                                        moved => { root.panel-pointer-moved(); }
+                                        del-done := TouchArea {
+                                            width: 22px;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.delete-item(crow.id); }
+                                            moved => { root.panel-pointer-moved(); }
 
-                                        if done-touch.has-hover || del-done.has-hover: Path {
-                                            x: 5px;
-                                            y: 10px;
-                                            width: 12px;
-                                            height: 12px;
-                                            viewbox-width: 14;
-                                            viewbox-height: 14;
-                                            stroke: del-done.has-hover ? #F25F5C : #FFFFFF44;
-                                            stroke-width: 1.3px;
-                                            fill: transparent;
-                                            commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                            if done-hovered: Path {
+                                                x: 5px;
+                                                y: 10px;
+                                                width: 12px;
+                                                height: 12px;
+                                                viewbox-width: 14;
+                                                viewbox-height: 14;
+                                                stroke: del-done.has-hover ? #F25F5C : #FFFFFF44;
+                                                stroke-width: 1.3px;
+                                                fill: transparent;
+                                                commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                            }
                                         }
                                     }
                                 }

@@ -618,23 +618,14 @@ class MainActivity : Activity() {
 
                     if (!row.isSub && !item.done && row.subTotal > 0) {
                         badge.visibility = View.VISIBLE
-                        badge.text = "${row.subDone}/${row.subTotal} ${if (row.expanded) "▴" else "▾"}"
+                        badge.text = "${row.subDone}/${row.subTotal}"
                         badge.setTextColor(
                             Color.parseColor(
-                                if (row.subDone >= row.subTotal) "#CC3FB950"
-                                else if (row.expanded) "#DDE6E8EC"
-                                else "#999AA3B2"
+                                if (row.subDone >= row.subTotal) "#CC3FB950" else "#889AA3B2"
                             )
                         )
-                        badge.setOnClickListener {
-                            if (!row.pinExpanded) {
-                                expandedParentId = if (expandedParentId == item.id) null else item.id
-                                render()
-                            }
-                        }
                     } else {
                         badge.visibility = View.GONE
-                        badge.setOnClickListener(null)
                     }
 
                     // Trailing '+' on active rows adds a sub-todo (never leaves an empty placeholder row)

@@ -39,20 +39,10 @@
         android:layout_width="wrap_content"
         android:layout_height="28dp"
         android:gravity="center"
-        android:paddingStart="6dp"
+        android:paddingStart="4dp"
         android:paddingEnd="4dp"
-        android:textColor="#AA9AA3B2"
+        android:textColor="#889AA3B2"
         android:textSize="11sp"
-        android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/widget_item_add_sub"
-        android:layout_width="28dp"
-        android:layout_height="34dp"
-        android:gravity="center"
-        android:text="+"
-        android:textColor="#66E6E8EC"
-        android:textSize="16sp"
         android:visibility="gone" />
 
     <ImageView
@@ -63,6 +53,16 @@
         android:scaleType="fitCenter"
         android:src="@drawable/ic_pin_off"
         android:contentDescription=""
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_item_add_sub"
+        android:layout_width="28dp"
+        android:layout_height="34dp"
+        android:gravity="center"
+        android:text="+"
+        android:textColor="#66E6E8EC"
+        android:textSize="16sp"
         android:visibility="gone" />
 
 </LinearLayout>
