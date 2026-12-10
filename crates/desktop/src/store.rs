@@ -61,9 +61,15 @@ impl LocalStore {
         )?;
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN parent_id TEXT", []);
-        Ok(Self {
+        let store = Self {
             conn: Arc::new(Mutex::new(conn)),
-        })
+        };
+        // One-time full resync marker whenever schema adds synced columns (e.g. parent_id)
+        if store.get_meta("schema_sync_ver").as_deref() != Some("3") {
+            store.clear_last_sync_ms();
+            store.set_meta("schema_sync_ver", "3");
+        }
+        Ok(store)
     }
 
     pub fn list_visible(&self) -> Vec<TodoItem> {
@@ -289,5 +295,10 @@ impl LocalStore {
 
     pub fn set_last_sync_ms(&self, ms: i64) {
         self.set_meta("last_sync_ms", &ms.to_string());
+    }
+
+    pub fn clear_last_sync_ms(&self) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute("DELETE FROM meta WHERE k = 'last_sync_ms'", []);
     }
 }

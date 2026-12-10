@@ -18,6 +18,7 @@ pub enum SyncStatus {
 #[derive(Debug)]
 pub enum SyncCommand {
     FlushAndSync,
+    ForceFullSync,
     ReloadConfig(ClientConfig),
 }
 
@@ -38,6 +39,7 @@ pub fn spawn_sync_worker(
         rt.block_on(async move {
             let mut cfg_opt = initial_cfg;
             let mut backoff_secs = 2u64;
+            let mut need_full_reconcile = true;
 
             loop {
                 let Some(cfg) = cfg_opt.clone() else {
@@ -49,6 +51,7 @@ pub fn spawn_sync_worker(
                                 on_bootstrapped(new_cfg.clone());
                                 cfg_opt = Some(new_cfg);
                                 backoff_secs = 2;
+                                need_full_reconcile = true;
                                 continue;
                             }
                             Err(reason) => {
@@ -58,8 +61,11 @@ pub fn spawn_sync_worker(
                                         Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                             cfg_opt = Some(new_cfg);
                                             backoff_secs = 2;
+                                            need_full_reconcile = true;
                                         }
-                                        Some(SyncCommand::FlushAndSync) => {}
+                                        Some(SyncCommand::FlushAndSync) | Some(SyncCommand::ForceFullSync) => {
+                                            backoff_secs = 2;
+                                        }
                                         None => break,
                                     },
                                     _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
@@ -76,8 +82,9 @@ pub fn spawn_sync_worker(
                         Some(SyncCommand::ReloadConfig(new_cfg)) => {
                             cfg_opt = Some(new_cfg);
                             backoff_secs = 2;
+                            need_full_reconcile = true;
                         }
-                        Some(SyncCommand::FlushAndSync) => {}
+                        Some(SyncCommand::FlushAndSync) | Some(SyncCommand::ForceFullSync) => {}
                         None => break,
                     }
                     continue;
@@ -89,8 +96,11 @@ pub fn spawn_sync_worker(
                         on_change(SyncStatus::Unsynced(format!("CA证书/客户端错误: {e}")));
                         tokio::select! {
                             cmd = rx.recv() => match cmd {
-                                Some(SyncCommand::ReloadConfig(new_cfg)) => cfg_opt = Some(new_cfg),
-                                Some(SyncCommand::FlushAndSync) => {}
+                                Some(SyncCommand::ReloadConfig(new_cfg)) => {
+                                    cfg_opt = Some(new_cfg);
+                                    need_full_reconcile = true;
+                                }
+                                Some(SyncCommand::FlushAndSync) | Some(SyncCommand::ForceFullSync) => {}
                                 None => break,
                             },
                             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
@@ -99,10 +109,10 @@ pub fn spawn_sync_worker(
                     }
                 };
 
-                // 1. Flush outbox & delta sync
+                // 1. Flush outbox & reconcile (full on startup/schema-upgrade/manual refresh; 60s-overlap delta otherwise)
                 let sync_res = async {
                     flush_outbox(&client, &cfg, &store).await?;
-                    delta_sync(&client, &cfg, &store).await
+                    delta_sync(&client, &cfg, &store, need_full_reconcile).await
                 }
                 .await;
 
@@ -113,6 +123,11 @@ pub fn spawn_sync_worker(
                             Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                 cfg_opt = Some(new_cfg);
                                 backoff_secs = 2;
+                                need_full_reconcile = true;
+                            }
+                            Some(SyncCommand::ForceFullSync) => {
+                                backoff_secs = 2;
+                                need_full_reconcile = true;
                             }
                             Some(SyncCommand::FlushAndSync) => {
                                 backoff_secs = 2;
@@ -126,6 +141,7 @@ pub fn spawn_sync_worker(
                     continue;
                 }
 
+                need_full_reconcile = false;
                 backoff_secs = 2;
                 on_change(SyncStatus::Synced);
 
@@ -145,6 +161,11 @@ pub fn spawn_sync_worker(
                                 Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                     cfg_opt = Some(new_cfg);
                                     backoff_secs = 2;
+                                    need_full_reconcile = true;
+                                }
+                                Some(SyncCommand::ForceFullSync) => {
+                                    backoff_secs = 2;
+                                    need_full_reconcile = true;
                                 }
                                 Some(SyncCommand::FlushAndSync) => {
                                     backoff_secs = 2;
@@ -164,6 +185,11 @@ pub fn spawn_sync_worker(
                                 Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                     cfg_opt = Some(new_cfg);
                                     backoff_secs = 2;
+                                    need_full_reconcile = true;
+                                }
+                                Some(SyncCommand::ForceFullSync) => {
+                                    backoff_secs = 2;
+                                    need_full_reconcile = true;
                                 }
                                 Some(SyncCommand::FlushAndSync) => {
                                     backoff_secs = 2;
@@ -183,6 +209,11 @@ pub fn spawn_sync_worker(
                                 Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                     cfg_opt = Some(new_cfg);
                                     backoff_secs = 2;
+                                    need_full_reconcile = true;
+                                }
+                                Some(SyncCommand::ForceFullSync) => {
+                                    backoff_secs = 2;
+                                    need_full_reconcile = true;
                                 }
                                 Some(SyncCommand::FlushAndSync) => {
                                     backoff_secs = 2;
@@ -207,7 +238,21 @@ pub fn spawn_sync_worker(
                             Some(SyncCommand::FlushAndSync) => {
                                 let res = async {
                                     flush_outbox(&client, &cfg, &store).await?;
-                                    delta_sync(&client, &cfg, &store).await
+                                    delta_sync(&client, &cfg, &store, false).await
+                                }
+                                .await;
+                                match res {
+                                    Ok(()) => on_change(SyncStatus::Synced),
+                                    Err(reason) => {
+                                        on_change(SyncStatus::Unsynced(reason));
+                                        break;
+                                    }
+                                }
+                            }
+                            Some(SyncCommand::ForceFullSync) => {
+                                let res = async {
+                                    flush_outbox(&client, &cfg, &store).await?;
+                                    delta_sync(&client, &cfg, &store, true).await
                                 }
                                 .await;
                                 match res {
@@ -220,6 +265,7 @@ pub fn spawn_sync_worker(
                             }
                             Some(SyncCommand::ReloadConfig(new_cfg)) => {
                                 cfg_opt = Some(new_cfg);
+                                need_full_reconcile = true;
                                 break;
                             }
                             None => return,
@@ -394,10 +440,26 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
     Ok(())
 }
 
-async fn delta_sync(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> Result<(), String> {
-    let url = match store.last_sync_ms() {
-        Some(since) => format!("{}/api/todos?since={since}&include_deleted=true", cfg.server_url),
-        None => format!("{}/api/todos", cfg.server_url),
+async fn delta_sync(
+    client: &Client,
+    cfg: &ClientConfig,
+    store: &LocalStore,
+    force_full: bool,
+) -> Result<(), String> {
+    let url = if force_full {
+        format!("{}/api/todos?include_deleted=true", cfg.server_url)
+    } else {
+        match store.last_sync_ms() {
+            Some(since) => {
+                // Subtract 60s safety overlap window so minor device clock skew never skips items
+                let safe_since = since.saturating_sub(60_000);
+                format!(
+                    "{}/api/todos?since={safe_since}&include_deleted=true",
+                    cfg.server_url
+                )
+            }
+            None => format!("{}/api/todos?include_deleted=true", cfg.server_url),
+        }
     };
     let resp = client
         .get(url)

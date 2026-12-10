@@ -705,7 +705,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Manual sync retry / refresh button inside Settings banner
+    // Manual sync retry / refresh button inside Settings banner (triggers authoritative full reconcile)
     {
         let weak = app.as_weak();
         let sync_tx = sync_tx.clone();
@@ -715,7 +715,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     win.set_sync_detail(SharedString::from("正在重试..."));
                 }
             }
-            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            let _ = sync_tx.send(SyncCommand::ForceFullSync);
         });
     }
 

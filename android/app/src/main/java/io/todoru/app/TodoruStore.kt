@@ -106,6 +106,23 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().putLong("last_sync_ms", ms).apply()
     }
 
+    fun clearLastSyncMs() {
+        prefs.edit().remove("last_sync_ms").apply()
+    }
+
+    /**
+     * One-time full resync trigger whenever DB schema adds new synced columns (e.g. parent_id),
+     * preventing previously fetched rows from staying stuck with NULL parent_id.
+     */
+    fun ensureSchemaSyncVersion() {
+        if (prefs.getInt("schema_sync_ver", 0) < 3) {
+            prefs.edit()
+                .remove("last_sync_ms")
+                .putInt("schema_sync_ver", 3)
+                .apply()
+        }
+    }
+
     fun isSynced(): Boolean = prefs.getBoolean("synced", false)
 
     fun syncReason(): String = prefs.getString("sync_reason", "未配置 Token").orEmpty()
@@ -121,6 +138,18 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun setOverlayEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("overlay_enabled", enabled).apply()
+    }
+
+    fun isOverlayDockRight(): Boolean = prefs.getBoolean("overlay_dock_right", true)
+
+    fun setOverlayDockRight(dockRight: Boolean) {
+        prefs.edit().putBoolean("overlay_dock_right", dockRight).apply()
+    }
+
+    fun overlayYRatio(): Float = prefs.getFloat("overlay_y_ratio", 0.28f).coerceIn(0.06f, 0.85f)
+
+    fun setOverlayYRatio(ratio: Float) {
+        prefs.edit().putFloat("overlay_y_ratio", ratio.coerceIn(0.06f, 0.85f)).apply()
     }
 
     fun isAutoUpdateEnabled(): Boolean = prefs.getBoolean("auto_update", true)

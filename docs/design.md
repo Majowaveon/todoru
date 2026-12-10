@@ -55,14 +55,12 @@
   4. Launch at Startup toggle (`HKCU\...\Run`).
   5. **Silent Auto-Update** toggle (enabled by default) + configurable **Update Proxy** (defaults to `127.0.0.1:7890`; tries proxy first with a fast timeout and automatically falls back to direct GitHub connection) + version / manual check button.
 
-## 3. Android Dual-Mode UX (`android/`)
+## 3. Android UX (`android/`)
 
 - **Zero-Config Onboarding**: Automatically bootstraps a personal token from the built-in server URL on first launch; Settings supports Export Token, Import Token (with clear/merge option), Silent Auto-Update toggle, and Update Proxy (`127.0.0.1:7890` → direct fallback).
 - **Anti-Mistap Interactions**:
-  - **Main App & Floating Overlay**: **Swipe left or right** on a task row to archive/unarchive (or tap the left checkbox circle intentionally). Tapping task text in the app opens a clean multiline edit dialog instead of archiving; long-pressing opens a 3-action menu (Archive / Cycle Priority / Delete).
-- **Mode 1 — Home Screen Widget (Default, 0 Background RAM/Battery)**:
-  - Dark translucent scrollable checklist on home screen; **only tapping the left checkbox circle** (`34dp` hit area) toggles done so tapping text or scrolling never mis-archives; tap `+` for a floating single-line quick-add dialog; tap `⟳` to sync; tap header/empty area to open app.
-  - One-tap **「添加桌面小组件」** button inside Settings (`requestPinAppWidget`).
-- **Mode 2 — Optional Global Floating Edge Tab**:
+  - **Main App & Floating Overlay**: **Swipe left or right** on a task row to archive/unarchive (or tap the left checkbox circle intentionally). Tapping task text in the app opens a clean multiline edit dialog (or expands/collapses sub-todos for parents); long-pressing opens an action menu (Add Sub-Todo / Edit Title / Archive / Cycle Priority / Delete).
+- **Global Floating Edge Overlay (`FloatingEdgeService`)**:
   - Toggleable in Settings (**「侧边悬浮：开/关」**, off by default).
-  - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark D-shaped pull-tab with vertical `t o d o r u` lettering on the right screen edge over any app; tap to expand, swipe rows to archive, tap outside to collapse.
+  - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark D-shaped pull-tab with vertical `t o d o r u` lettering over any app.
+  - **Omni-Directional Drag & Edge Snap**: Drag the tab freely up/down/left/right; on release it snaps to the nearest screen edge (left or right), mirrors its rounded shape and expanded card direction (`‹` / `›`), persists its side & Y position, and declares `setSystemGestureExclusionRects` (Android 10+) so edge-back gestures don't hijack drags. Tap to expand, swipe rows to archive, drag card top strip vertically to reposition, tap outside to collapse.

@@ -28,33 +28,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".QuickAddActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:noHistory="true"
-            android:theme="@style/Theme.Todoru.QuickAdd"
-            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
-
-        <receiver
-            android:name=".TodoruWidgetProvider"
-            android:exported="true"
-            android:label="todoru">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="io.todoru.app.ACTION_TOGGLE_TODO" />
-                <action android:name="io.todoru.app.ACTION_REFRESH" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/todoru_widget_info" />
-        </receiver>
-
-        <service
-            android:name=".TodoruWidgetService"
-            android:exported="false"
-            android:permission="android.permission.BIND_REMOTEVIEWS" />
-
         <service
             android:name=".FloatingEdgeService"
             android:exported="false"

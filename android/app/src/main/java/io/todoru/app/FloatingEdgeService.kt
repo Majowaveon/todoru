@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -39,12 +40,14 @@ class FloatingEdgeService : Service() {
     private lateinit var store: TodoruStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private var pillView: View? = null
+    private var pillView: TextView? = null
     private var pillParams: WindowManager.LayoutParams? = null
     private var cardView: View? = null
+    private var cardParams: WindowManager.LayoutParams? = null
     private var cardAdapter: OverlayAdapter? = null
     private var expanded = false
     private var expandedParentId: String? = null
+    private var dockRight = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -52,6 +55,7 @@ class FloatingEdgeService : Service() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         store = TodoruStore(this)
+        dockRight = store.isOverlayDockRight()
         startForegroundNotification()
         if (Settings.canDrawOverlays(this)) {
             showPill()
@@ -103,53 +107,108 @@ class FloatingEdgeService : Service() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun screenW(): Int = resources.displayMetrics.widthPixels
+    private fun screenH(): Int = resources.displayMetrics.heightPixels
+
+    private fun applyPillSideStyle(v: TextView) {
+        if (dockRight) {
+            v.setBackgroundResource(R.drawable.bg_edge_pill)
+            v.setPadding(dp(2), dp(4), 0, dp(4))
+        } else {
+            v.setBackgroundResource(R.drawable.bg_edge_pill_left)
+            v.setPadding(0, dp(4), dp(2), dp(4))
+        }
+    }
 
     private fun showPill() {
         if (pillView != null) return
+        val pillW = dp(24)
+        val pillH = dp(88)
+        val sw = screenW()
+        val sh = screenH()
+
         val v = TextView(this).apply {
-            setBackgroundResource(R.drawable.bg_edge_pill)
             text = "t\no\nd\no\nr\nu"
             textSize = 9.5f
             setLineSpacing(0f, 0.85f)
             setTextColor(Color.parseColor("#CCD8DEE9"))
             gravity = Gravity.CENTER
-            setPadding(dp(2), dp(4), 0, dp(4))
         }
+        applyPillSideStyle(v)
+
+        // Prevent Android 10+ edge back gesture from stealing taps/drags on the floating tab
+        if (Build.VERSION.SDK_INT >= 29) {
+            v.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                if (view.width > 0 && view.height > 0) {
+                    view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
+                }
+            }
+        }
+
+        val savedY = (sh * store.overlayYRatio()).toInt().coerceIn(dp(36), (sh - pillH - dp(36)).coerceAtLeast(dp(36)))
         val params = WindowManager.LayoutParams(
-            dp(24),
-            dp(88),
+            pillW,
+            pillH,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.END or Gravity.TOP
-            x = 0
-            y = (resources.displayMetrics.heightPixels * 0.28f).toInt()
+            gravity = Gravity.START or Gravity.TOP
+            x = if (dockRight) (sw - pillW).coerceAtLeast(0) else 0
+            y = savedY
         }
 
-        var downY = 0f
-        var startParamY = 0
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
         var dragged = false
 
         v.setOnTouchListener { _, ev ->
-            when (ev.action) {
+            val curSw = screenW()
+            val curSh = screenH()
+            when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downY = ev.rawY
-                    startParamY = params.y
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    startX = params.x
+                    startY = params.y
                     dragged = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dy = (ev.rawY - downY).toInt()
-                    if (abs(dy) > dp(6)) {
+                    val dx = (ev.rawX - downRawX).toInt()
+                    val dy = (ev.rawY - downRawY).toInt()
+                    if (!dragged && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
                         dragged = true
-                        params.y = (startParamY + dy).coerceIn(dp(40), resources.displayMetrics.heightPixels - dp(120))
-                        wm.updateViewLayout(v, params)
+                        v.alpha = 0.78f
+                    }
+                    if (dragged) {
+                        params.x = (startX + dx).coerceIn(0, (curSw - pillW).coerceAtLeast(0))
+                        params.y = (startY + dy).coerceIn(dp(36), (curSh - pillH - dp(36)).coerceAtLeast(dp(36)))
+                        try {
+                            wm.updateViewLayout(v, params)
+                        } catch (_: Exception) {
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dragged) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    if (dragged) {
+                        val centerX = params.x + pillW / 2
+                        dockRight = centerX >= curSw / 2
+                        params.x = if (dockRight) (curSw - pillW).coerceAtLeast(0) else 0
+                        applyPillSideStyle(v)
+                        try {
+                            wm.updateViewLayout(v, params)
+                        } catch (_: Exception) {
+                        }
+                        store.setOverlayDockRight(dockRight)
+                        if (curSh > 0) {
+                            store.setOverlayYRatio(params.y.toFloat() / curSh.toFloat())
+                        }
+                    } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
                         expandCard()
                     }
                     true
@@ -171,19 +230,85 @@ class FloatingEdgeService : Service() {
         val card = LayoutInflater.from(this).inflate(R.layout.overlay_edge_card, null)
         val listView = card.findViewById<ListView>(R.id.overlay_list)
         val input = card.findViewById<EditText>(R.id.overlay_input)
+        val collapseBtn = card.findViewById<TextView>(R.id.btn_overlay_collapse)
+        val dragStrip = card.findViewById<View>(R.id.overlay_open_app)
+
+        collapseBtn.text = if (dockRight) "›" else "‹"
 
         val adapter = OverlayAdapter()
         cardAdapter = adapter
         listView.adapter = adapter
         refreshOverlayRows()
 
-        card.findViewById<View>(R.id.btn_overlay_collapse).setOnClickListener { collapseCard() }
-        card.findViewById<View>(R.id.btn_overlay_refresh).setOnClickListener { triggerSync() }
-        card.findViewById<View>(R.id.overlay_open_app).setOnClickListener {
-            collapseCard()
-            startActivity(Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            })
+        collapseBtn.setOnClickListener { collapseCard() }
+        card.findViewById<View>(R.id.btn_overlay_refresh).setOnClickListener { triggerSync(forceFull = true) }
+
+        val curSh = screenH()
+        val params = WindowManager.LayoutParams(
+            dp(280),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = (if (dockRight) Gravity.END else Gravity.START) or Gravity.TOP
+            x = dp(6)
+            y = (pillParams?.y ?: (curSh * store.overlayYRatio()).toInt())
+                .coerceIn(dp(36), (curSh / 2).coerceAtLeast(dp(60)))
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        // Top strip: tap opens MainActivity, vertical drag repositions the expanded card & syncs pill Y
+        var stripDownY = 0f
+        var stripStartY = 0
+        var stripDragged = false
+        dragStrip.setOnTouchListener { _, ev ->
+            val shNow = screenH()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stripDownY = ev.rawY
+                    stripStartY = params.y
+                    stripDragged = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = (ev.rawY - stripDownY).toInt()
+                    if (!stripDragged && abs(dy) > dp(8)) {
+                        stripDragged = true
+                    }
+                    if (stripDragged) {
+                        params.y = (stripStartY + dy).coerceIn(dp(24), (shNow - dp(160)).coerceAtLeast(dp(40)))
+                        try {
+                            wm.updateViewLayout(card, params)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (stripDragged) {
+                        pillParams?.let { pp ->
+                            pp.y = params.y.coerceIn(dp(36), (shNow - dp(124)).coerceAtLeast(dp(36)))
+                            pillView?.let { pv ->
+                                try {
+                                    wm.updateViewLayout(pv, pp)
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (shNow > 0) {
+                                store.setOverlayYRatio(pp.y.toFloat() / shNow.toFloat())
+                            }
+                        }
+                    } else {
+                        collapseCard()
+                        startActivity(Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        })
+                    }
+                    true
+                }
+                else -> false
+            }
         }
 
         input.setOnEditorActionListener { _, actionId, _ ->
@@ -193,26 +318,12 @@ class FloatingEdgeService : Service() {
                     store.createLocal(text, parentId = expandedParentId)
                     input.setText("")
                     refreshOverlayRows()
-                    TodoruWidgetProvider.notifyAllWidgets(this)
-                    triggerSync()
+                    triggerSync(forceFull = false)
                 }
                 true
             } else {
                 false
             }
-        }
-
-        val params = WindowManager.LayoutParams(
-            dp(280),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.END or Gravity.TOP
-            x = dp(6)
-            y = (pillParams?.y ?: dp(140)).coerceAtMost(resources.displayMetrics.heightPixels / 3)
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
         card.setOnTouchListener { _, ev ->
@@ -225,8 +336,9 @@ class FloatingEdgeService : Service() {
         }
 
         cardView = card
+        cardParams = params
         wm.addView(card, params)
-        triggerSync()
+        triggerSync(forceFull = false)
     }
 
     private fun collapseCard() {
@@ -239,6 +351,7 @@ class FloatingEdgeService : Service() {
             }
         }
         cardView = null
+        cardParams = null
         cardAdapter = null
         pillView?.visibility = View.VISIBLE
     }
@@ -252,15 +365,15 @@ class FloatingEdgeService : Service() {
             }
         }
         pillView = null
+        pillParams = null
     }
 
-    private fun triggerSync() {
+    private fun triggerSync(forceFull: Boolean = false) {
         scope.launch {
             withContext(Dispatchers.IO) {
-                TodoruApi.syncAll(this@FloatingEdgeService, store)
+                TodoruApi.syncAll(this@FloatingEdgeService, store, forceFull = forceFull)
             }
             refreshOverlayRows()
-            TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
         }
     }
 
@@ -368,15 +481,13 @@ class FloatingEdgeService : Service() {
             val commitArchive = {
                 store.toggleDoneLocal(item.id)
                 refreshOverlayRows()
-                TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
-                triggerSync()
+                triggerSync(forceFull = false)
             }
 
             prio.setOnClickListener {
                 store.cyclePriorityLocal(item.id)
                 refreshOverlayRows()
-                TodoruWidgetProvider.notifyAllWidgets(this@FloatingEdgeService)
-                triggerSync()
+                triggerSync(forceFull = false)
             }
             check.setOnClickListener { commitArchive() }
 

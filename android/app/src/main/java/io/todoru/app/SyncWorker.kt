@@ -20,7 +20,6 @@ class SyncWorker(
     override suspend fun doWork(): Result {
         val store = TodoruStore(applicationContext)
         TodoruApi.syncAll(applicationContext, store)
-        TodoruWidgetProvider.notifyAllWidgets(applicationContext)
         FloatingEdgeService.notifyRefresh(applicationContext)
         return Result.success()
     }

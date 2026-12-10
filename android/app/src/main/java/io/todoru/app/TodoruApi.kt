@@ -132,7 +132,8 @@ object TodoruApi {
         return builder.build()
     }
 
-    fun syncAll(context: Context, store: TodoruStore): SyncResult {
+    fun syncAll(context: Context, store: TodoruStore, forceFull: Boolean = false): SyncResult {
+        store.ensureSchemaSyncVersion()
         val bootErr = bootstrapIfNeeded(context, store)
         if (bootErr != null) return bootErr
         val cfg = store.loadConfig() ?: run {
@@ -146,7 +147,7 @@ object TodoruApi {
                 store.setSyncStatus(false, flushErr)
                 return SyncResult(false, flushErr)
             }
-            val deltaErr = deltaSync(client, cfg, store)
+            val deltaErr = deltaSync(client, cfg, store, forceFull)
             if (deltaErr != null) {
                 store.setSyncStatus(false, deltaErr)
                 return SyncResult(false, deltaErr)
@@ -226,12 +227,18 @@ object TodoruApi {
         return null
     }
 
-    private fun deltaSync(client: OkHttpClient, cfg: ConnectionConfig, store: TodoruStore): String? {
-        val since = store.lastSyncMs()
+    private fun deltaSync(
+        client: OkHttpClient,
+        cfg: ConnectionConfig,
+        store: TodoruStore,
+        forceFull: Boolean
+    ): String? {
+        val since = if (forceFull) null else store.lastSyncMs()
         val url = if (since != null) {
-            "${cfg.serverUrl}/api/todos?since=$since&include_deleted=true"
+            val safeSince = (since - 60_000L).coerceAtLeast(0L)
+            "${cfg.serverUrl}/api/todos?since=$safeSince&include_deleted=true"
         } else {
-            "${cfg.serverUrl}/api/todos"
+            "${cfg.serverUrl}/api/todos?include_deleted=true"
         }
         val req = Request.Builder()
             .url(url)

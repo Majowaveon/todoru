@@ -2,10 +2,8 @@ package io.todoru.app
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -86,7 +84,6 @@ class MainActivity : Activity() {
         val toggleCompletedBtn = findViewById<TextView>(R.id.btn_toggle_completed)
         val copyBtn = findViewById<TextView>(R.id.btn_copy_uri)
         val saveBtn = findViewById<TextView>(R.id.btn_save_settings)
-        val pinWidgetBtn = findViewById<TextView>(R.id.btn_pin_widget)
         val overlayBtn = findViewById<TextView>(R.id.btn_toggle_overlay)
 
         pkgVer = try {
@@ -148,7 +145,7 @@ class MainActivity : Activity() {
         }
 
         findViewById<View>(R.id.btn_main_refresh).setOnClickListener {
-            triggerSync()
+            triggerSync(forceFull = true)
         }
 
         copyBtn.setOnClickListener {
@@ -183,17 +180,7 @@ class MainActivity : Activity() {
             saveBtn.text = "已保存 ✓"
             saveBtn.postDelayed({ saveBtn.text = "导入并连接" }, 1200)
             render()
-            triggerSync()
-        }
-
-        pinWidgetBtn.setOnClickListener {
-            val mgr = AppWidgetManager.getInstance(this)
-            val provider = ComponentName(this, TodoruWidgetProvider::class.java)
-            if (mgr.isRequestPinAppWidgetSupported) {
-                mgr.requestPinAppWidget(provider, null, null)
-            } else {
-                Toast.makeText(this, "请在桌面长按空白处添加 todoru 小组件", Toast.LENGTH_SHORT).show()
-            }
+            triggerSync(forceFull = true)
         }
 
         overlayBtn.setOnClickListener {
@@ -230,7 +217,6 @@ class MainActivity : Activity() {
                     store.createLocal(text)
                     input.setText("")
                     render()
-                    TodoruWidgetProvider.notifyAllWidgets(this)
                     FloatingEdgeService.notifyRefresh(this)
                     triggerSync()
                 }
@@ -243,7 +229,7 @@ class MainActivity : Activity() {
         render()
         updateSyncBanner()
         updateOverlayButton()
-        triggerSync()
+        triggerSync(forceFull = true)
         startUpdateCheck(manual = false, forceDownload = false)
     }
 
@@ -354,10 +340,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun triggerSync() {
+    private fun triggerSync(forceFull: Boolean = false) {
         scope.launch {
             withContext(Dispatchers.IO) {
-                TodoruApi.syncAll(this@MainActivity, store)
+                TodoruApi.syncAll(this@MainActivity, store, forceFull = forceFull)
             }
             store.loadConfig()?.let { cfg ->
                 val uriInput = findViewById<EditText>(R.id.input_uri)
@@ -367,7 +353,6 @@ class MainActivity : Activity() {
             }
             updateSyncBanner()
             render()
-            TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
             FloatingEdgeService.notifyRefresh(this@MainActivity)
         }
     }
@@ -392,7 +377,6 @@ class MainActivity : Activity() {
                 if (updated.isNotEmpty() && updated != item.title) {
                     store.updateTitleLocal(item.id, updated)
                     render()
-                    TodoruWidgetProvider.notifyAllWidgets(this)
                     FloatingEdgeService.notifyRefresh(this)
                     triggerSync()
                 }
@@ -419,7 +403,6 @@ class MainActivity : Activity() {
                     store.createLocal(text, parentId = parentId)
                     expandedParentId = parentId
                     render()
-                    TodoruWidgetProvider.notifyAllWidgets(this)
                     FloatingEdgeService.notifyRefresh(this)
                     triggerSync()
                 }
@@ -461,7 +444,6 @@ class MainActivity : Activity() {
                     }
                 }
                 render()
-                TodoruWidgetProvider.notifyAllWidgets(this)
                 FloatingEdgeService.notifyRefresh(this)
                 triggerSync()
             }
@@ -660,14 +642,12 @@ class MainActivity : Activity() {
                     prio.setOnClickListener {
                         store.cyclePriorityLocal(item.id)
                         render()
-                        TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
                         FloatingEdgeService.notifyRefresh(this@MainActivity)
                         triggerSync()
                     }
                     check.setOnClickListener {
                         store.toggleDoneLocal(item.id)
                         render()
-                        TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
                         FloatingEdgeService.notifyRefresh(this@MainActivity)
                         triggerSync()
                     }
@@ -679,7 +659,6 @@ class MainActivity : Activity() {
                         onSwipeCommit = {
                             store.toggleDoneLocal(item.id)
                             render()
-                            TodoruWidgetProvider.notifyAllWidgets(this@MainActivity)
                             FloatingEdgeService.notifyRefresh(this@MainActivity)
                             triggerSync()
                         },
