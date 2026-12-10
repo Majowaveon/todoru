@@ -135,10 +135,34 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().putString("update_proxy", proxy.trim()).apply()
     }
 
+    fun pinnedExpandedIds(): Set<String> =
+        prefs.getStringSet("pinned_expanded_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun togglePinnedExpanded(id: String): Boolean {
+        val next = pinnedExpandedIds().toMutableSet()
+        val nowPinned = if (next.contains(id)) {
+            next.remove(id)
+            false
+        } else {
+            next.add(id)
+            true
+        }
+        prefs.edit().putStringSet("pinned_expanded_ids", next).apply()
+        return nowPinned
+    }
+
+    fun removePinnedExpanded(id: String) {
+        val cur = pinnedExpandedIds()
+        if (cur.contains(id)) {
+            val next = cur.toMutableSet().apply { remove(id) }
+            prefs.edit().putStringSet("pinned_expanded_ids", next).apply()
+        }
+    }
+
     fun clearTodos() {
         writableDatabase.execSQL("DELETE FROM todos")
         writableDatabase.execSQL("DELETE FROM outbox")
-        prefs.edit().remove("last_sync_ms").apply()
+        prefs.edit().remove("last_sync_ms").remove("pinned_expanded_ids").apply()
     }
 
     fun requeueLocalForMerge() {
@@ -292,6 +316,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
         val nextDone = !cur.done
         val compAt = if (nextDone) now else null
+        if (nextDone) removePinnedExpanded(id)
         val updated = cur.copy(done = nextDone, completedAt = compAt, updatedAt = now)
         upsertTodo(updated)
         pushOutbox(
@@ -342,6 +367,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun deleteLocal(id: String) {
         val cur = getTodo(id) ?: return
+        removePinnedExpanded(id)
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
         upsertTodo(cur.copy(deleted = true, updatedAt = now))
         writableDatabase.execSQL(

@@ -11,6 +11,7 @@ export struct UiTodo {
     sub-done: int,
     sub-total: int,
     expanded: bool,
+    pin-expanded: bool,
 }
 
 export struct UiCompletedRow {
@@ -63,10 +64,12 @@ export component AppWindow inherits Window {
     callback close-settings();
     callback toggle-completed();
     callback toggle-expand(string);
+    callback toggle-pin-expand(string);
     callback start-add-sub(string, string);
     callback submit-new(string);
     callback submit-sub(string, string, string);
     callback dismiss-sub-input(bool);
+    callback retry-sync();
     callback complete-item(string);
     callback restore-item(string);
     callback cycle-priority(string);
@@ -351,6 +354,29 @@ export component AppWindow inherits Window {
                                 color: #E6E8EC;
                                 text: root.synced ? "已同步" : ("未同步 · " + root.sync-detail);
                                 overflow: elide;
+                            }
+
+                            retry-sync-btn := TouchArea {
+                                width: 38px;
+                                height: 20px;
+                                y: 4px;
+                                mouse-cursor: pointer;
+                                clicked => { root.retry-sync(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 4px;
+                                    background: retry-sync-btn.has-hover ? #FFFFFF22 : #FFFFFF10;
+
+                                    Text {
+                                        text: root.synced ? "刷新" : "重试";
+                                        font-size: 10px;
+                                        color: #E6E8EC;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
                     }
@@ -942,6 +968,43 @@ export component AppWindow inherits Window {
                                         stroke: addsub-touch.has-hover ? #3FB950 : #FFFFFF55;
                                         stroke-width: 1.4px;
                                         commands: "M 6 2 L 6 10 M 2 6 L 10 6";
+                                    }
+                                }
+
+                                // Pin-expanded thumbtack icon (right before trash icon) on parent rows with sub-todos
+                                if !item.is-sub && item.sub-total > 0: pin-row-touch := TouchArea {
+                                    width: (item.pin-expanded || row-touch.has-hover || pin-row-touch.has-hover || is-editing) ? 20px : 0px;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.commit-active-edit();
+                                        root.dismiss-sub-input(true);
+                                        root.toggle-pin-expand(item.id);
+                                    }
+                                    moved => { root.panel-pointer-moved(); }
+
+                                    if item.pin-expanded: Path {
+                                        x: 4px;
+                                        y: 10px;
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 16;
+                                        viewbox-height: 16;
+                                        fill: pin-row-touch.has-hover ? #FFFFFF : #E6E8ECCC;
+                                        commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z";
+                                    }
+
+                                    if !item.pin-expanded && (row-touch.has-hover || pin-row-touch.has-hover || is-editing): Path {
+                                        x: 4px;
+                                        y: 10px;
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 16;
+                                        viewbox-height: 16;
+                                        stroke: pin-row-touch.has-hover ? #E6E8EC : #FFFFFF55;
+                                        stroke-width: 1.3px;
+                                        fill: transparent;
+                                        commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z M 8 9 L 8 15";
                                     }
                                 }
 

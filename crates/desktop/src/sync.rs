@@ -114,7 +114,9 @@ pub fn spawn_sync_worker(
                                 cfg_opt = Some(new_cfg);
                                 backoff_secs = 2;
                             }
-                            Some(SyncCommand::FlushAndSync) => {}
+                            Some(SyncCommand::FlushAndSync) => {
+                                backoff_secs = 2;
+                            }
                             None => break,
                         },
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
@@ -127,23 +129,70 @@ pub fn spawn_sync_worker(
                 backoff_secs = 2;
                 on_change(SyncStatus::Synced);
 
-                // 2. Open SSE stream and concurrently handle outgoing local mutations
-                let sse_resp = client
+                // 2. Open SSE stream (15s handshake timeout, no total stream timeout, plus 70s idle watchdog)
+                let sse_fut = client
                     .get(format!("{}/api/events", cfg.server_url))
                     .bearer_auth(&cfg.token)
-                    .send()
-                    .await;
+                    .send();
+                let sse_resp = tokio::time::timeout(Duration::from_secs(15), sse_fut).await;
 
                 let resp = match sse_resp {
-                    Ok(r) if r.status().is_success() => r,
-                    Ok(r) => {
+                    Ok(Ok(r)) if r.status().is_success() => r,
+                    Ok(Ok(r)) => {
                         on_change(SyncStatus::Unsynced(http_err_reason(r.status().as_u16())));
-                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        tokio::select! {
+                            cmd = rx.recv() => match cmd {
+                                Some(SyncCommand::ReloadConfig(new_cfg)) => {
+                                    cfg_opt = Some(new_cfg);
+                                    backoff_secs = 2;
+                                }
+                                Some(SyncCommand::FlushAndSync) => {
+                                    backoff_secs = 2;
+                                }
+                                None => break,
+                            },
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                                backoff_secs = (backoff_secs * 2).min(30);
+                            }
+                        }
                         continue;
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         on_change(SyncStatus::Unsynced(net_err_reason(&e)));
-                        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                        tokio::select! {
+                            cmd = rx.recv() => match cmd {
+                                Some(SyncCommand::ReloadConfig(new_cfg)) => {
+                                    cfg_opt = Some(new_cfg);
+                                    backoff_secs = 2;
+                                }
+                                Some(SyncCommand::FlushAndSync) => {
+                                    backoff_secs = 2;
+                                }
+                                None => break,
+                            },
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                                backoff_secs = (backoff_secs * 2).min(30);
+                            }
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        on_change(SyncStatus::Unsynced("长连接握手超时，正在重试".into()));
+                        tokio::select! {
+                            cmd = rx.recv() => match cmd {
+                                Some(SyncCommand::ReloadConfig(new_cfg)) => {
+                                    cfg_opt = Some(new_cfg);
+                                    backoff_secs = 2;
+                                }
+                                Some(SyncCommand::FlushAndSync) => {
+                                    backoff_secs = 2;
+                                }
+                                None => break,
+                            },
+                            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                                backoff_secs = (backoff_secs * 2).min(30);
+                            }
+                        }
                         continue;
                     }
                 };
@@ -156,7 +205,12 @@ pub fn spawn_sync_worker(
                     tokio::select! {
                         cmd = rx.recv() => match cmd {
                             Some(SyncCommand::FlushAndSync) => {
-                                match flush_outbox(&client, &cfg, &store).await {
+                                let res = async {
+                                    flush_outbox(&client, &cfg, &store).await?;
+                                    delta_sync(&client, &cfg, &store).await
+                                }
+                                .await;
+                                match res {
                                     Ok(()) => on_change(SyncStatus::Synced),
                                     Err(reason) => {
                                         on_change(SyncStatus::Unsynced(reason));
@@ -170,9 +224,10 @@ pub fn spawn_sync_worker(
                             }
                             None => return,
                         },
-                        chunk = stream.next() => {
-                            match chunk {
-                                Some(Ok(bytes)) => {
+                        // Server sends `: ping` every 25s; if 70s pass with 0 bytes, treat connection as half-open & reconnect
+                        chunk_res = tokio::time::timeout(Duration::from_secs(70), stream.next()) => {
+                            match chunk_res {
+                                Ok(Some(Ok(bytes))) => {
                                     buf.push_str(&String::from_utf8_lossy(&bytes));
                                     while let Some(pos) = buf.find("\n\n") {
                                         let frame = buf[..pos].to_string();
@@ -182,7 +237,7 @@ pub fn spawn_sync_worker(
                                         }
                                     }
                                 }
-                                Some(Err(_)) | None => {
+                                Ok(Some(Err(_))) | Ok(None) | Err(_) => {
                                     on_change(SyncStatus::Unsynced("连接断开，正在重连".into()));
                                     break;
                                 }
@@ -206,6 +261,7 @@ async fn bootstrap_account(server_url: &str) -> Result<ClientConfig, String> {
     let client = build_client(&dummy)?;
     let resp = client
         .post(format!("{}/api/bootstrap", server_url.trim_end_matches('/')))
+        .timeout(Duration::from_secs(15))
         .json(&BootstrapRequest {
             label: Some("desktop".to_string()),
         })
@@ -282,6 +338,7 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
                 };
                 let resp = client
                     .post(format!("{}/api/todos", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
                     .bearer_auth(&cfg.token)
                     .json(&req)
                     .send()
@@ -301,6 +358,7 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
             OutboxOp::Update { id, req } => {
                 let resp = client
                     .patch(format!("{}/api/todos/{id}", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
                     .bearer_auth(&cfg.token)
                     .json(&req)
                     .send()
@@ -320,6 +378,7 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
             OutboxOp::Delete { id } => {
                 let resp = client
                     .delete(format!("{}/api/todos/{id}", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
                     .bearer_auth(&cfg.token)
                     .send()
                     .await
@@ -342,6 +401,7 @@ async fn delta_sync(client: &Client, cfg: &ClientConfig, store: &LocalStore) -> 
     };
     let resp = client
         .get(url)
+        .timeout(Duration::from_secs(15))
         .bearer_auth(&cfg.token)
         .send()
         .await

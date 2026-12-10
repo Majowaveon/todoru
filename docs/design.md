@@ -33,9 +33,9 @@
   - Both quick-add and inline edit support `Shift + Enter` for newline and `Enter` to submit.
   - Multiline items display only the first line followed by `···` when collapsed.
   - **Single-click** any active task text to expand and edit inline in-place (zero vertical baseline shift); clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
-- **Single-Level Sub-Todos (Single-Open Accordion, Zero Persistent Empty Input)**:
-  - Strict **1-level hierarchy** (`parent_id`); at most **1 group expanded at a time** to keep the narrow edge card clean and clutter-free.
-  - **Select to expand**: clicking a parent with sub-todos (or its `2/5 ▾` badge) toggles its expanded children with **no dangling empty input row**; double-clicking the parent title edits it inline (normal todos & sub-todos remain single-click to edit).
+- **Single-Level Sub-Todos (Single-Open Accordion + Pin-Expanded Groups, Zero Persistent Empty Input)**:
+  - Strict **1-level hierarchy** (`parent_id`); unpinned groups follow single-open accordion (at most 1 unpinned group expanded at a time), while any parent with sub-todos can be **pinned permanently expanded** via its trailing thumbtack icon (placed right before the trash icon, persisted locally across restarts).
+  - **Select to expand**: clicking an unpinned parent with sub-todos (or its `2/5 ▾` badge) toggles its expanded children with **no dangling empty input row**; double-clicking the parent title edits it inline (normal todos & sub-todos remain single-click to edit). Pinned parents stay expanded until unpinned via their thumbtack icon.
   - **Trailing `+` on every active row**: clicking `+` on a parent/normal row opens an on-demand focused sub-todo input at the end of that group; clicking `+` on a child row inserts an on-demand focused sibling input directly underneath it. Empty `Enter`, `Esc`, clicking away, or losing OS foreground immediately dismisses the temporary input row so zero empty inputs ever linger.
   - **Manual parent completion**: completing all sub-todos never auto-archives the parent (long-running tasks remain open until you manually check the parent).
   - Completed sub-todos archive immediately into the bottom `▾` history prefixed with `Parent / Sub`.
@@ -45,7 +45,7 @@
 ### System Tray & Settings
 - **Tray Menu**: `状态：已同步 / 未同步` (clicking opens Settings with error detail), `Pin` (checkable), `Settings`, `Exit`.
 - **Settings Panel** (reachable from Gear icon or Tray):
-  1. Sync status banner (`已同步` / `未同步 · <reason>`).
+  1. Sync status banner (`已同步` / `未同步 · <reason>`) with an instant **「重试 / 刷新」** button that immediately interrupts reconnect backoff.
   2. Import Token (`todoru://https://host#token`) + checkbox **`导入时清空当前待办`** (checked by default; unchecking merges local todos into the imported account).
   3. Export Token (instant native clipboard copy with `已复制 ✓` feedback).
   4. Launch at Startup toggle (`HKCU\...\Run`).

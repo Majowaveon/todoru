@@ -27,6 +27,9 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 ### Inline Editing Without Vertical Jump
 - **Rule**: Keep single-line edit rows at the exact same `32px` height with no added border and `vertical-alignment: center` (`y: 0px`), only expanding row height when `editing-lines > 1`. Use `init => { self.focus(); }` on the edit `TextInput` and `FocusScope::capture-key-pressed` to intercept `Return` (submit) while allowing `Shift + Return` (newline).
 
+### Sync Timeouts & VPN Resilience (`crates/desktop/src/sync.rs`)
+- Never set a global request timeout on the shared `reqwest::Client` (it would kill the long-lived `/api/events` SSE stream). Instead, apply per-request `.timeout(15s)` on `bootstrap_account`, `flush_outbox`, and `delta_sync`, wrap the SSE handshake `.send()` in `tokio::time::timeout(15s, ...)`, and guard `stream.next()` with a `70s` idle watchdog (server pings every `25s`). All retry backoff sleeps must `tokio::select!` on `SyncCommand::FlushAndSync` so clicking **「重试」** interrupts backoff immediately.
+
 ### Single Instance, In-Place Silent Self-Update & Native OS Integrations
 - Acquire named mutex `Local\io.todoru.desktop.singleton` via `CreateMutexW` on startup to prevent duplicate overlapping instances.
 - **Silent Self-Update Handoff (`crates/desktop/src/updater.rs`)**: Both the Installer edition (`%LOCALAPPDATA%\todoru\todoru-desktop.exe`) and Portable edition replace `std::env::current_exe()` atomically (`cur -> cur.old`, `cur.new -> cur`, rollback on error) after SHA-256 verification against `checksums.txt`. Before spawning the new binary with `--post-update`, the old process **must** call `platform::release_single_instance()`, and the new binary retries mutex acquisition (`25 × 120ms`) and deletes leftover `.old` / `.new` files. Auto-restart waits until the user is not typing, editing, dragging, or resizing.

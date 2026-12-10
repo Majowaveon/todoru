@@ -184,6 +184,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
 
     let completing_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let saved_pin_expanded: HashSet<String> = store
+        .get_meta("pinned_expanded_ids")
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default();
+    let pinned_expanded: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(saved_pin_expanded));
 
     let saved_auto_update = store
         .get_meta("auto_update")
@@ -229,13 +235,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mi_status_rc = Rc::new(mi_status);
     let mi_pin_rc = Rc::new(mi_pin);
 
-    refresh_ui(&app, &store, &dock, &completing_ids);
+    refresh_ui(&app, &store, &dock, &completing_ids, &pinned_expanded);
     apply_window_geometry(&app, &dock);
 
     // ==================== BACKGROUND SYNC WORKER ====================
     let weak_for_sync = app.as_weak();
     let store_for_sync = store.clone();
     let comp_for_sync = completing_ids.clone();
+    let pin_exp_for_sync = pinned_expanded.clone();
     let weak_for_boot = app.as_weak();
     let sync_tx = spawn_sync_worker(
         store.clone(),
@@ -244,6 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let weak = weak_for_sync.clone();
             let store_c = store_for_sync.clone();
             let comp_c = comp_for_sync.clone();
+            let pin_c = pin_exp_for_sync.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(win) = weak.upgrade() {
                     match &status {
@@ -257,7 +265,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     let guard = comp_c.lock().expect("completing lock");
-                    refresh_items_only(&win, &store_c, &guard);
+                    let pguard = pin_c.lock().expect("pin_expanded lock");
+                    refresh_items_only(&win, &store_c, &guard, &pguard);
                 }
             });
         }),
@@ -334,6 +343,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dock_poll = dock.clone();
     let store_poll = store.clone();
     let comp_poll = completing_ids.clone();
+    let pin_exp_poll = pinned_expanded.clone();
     let sync_poll = sync_tx.clone();
     let restart_poll = pending_restart.clone();
     let status_tray_poll = mi_status_rc;
@@ -390,10 +400,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if !win.get_editing_id().is_empty() {
                 let eid = win.get_editing_id().to_string();
                 let etxt = win.get_editing_text().to_string();
-                commit_inline_edit(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, &eid, &etxt);
+                commit_inline_edit(&win, &store_poll, &dock_poll, &comp_poll, &pin_exp_poll, &sync_poll, &eid, &etxt);
             }
             if !win.get_adding_sub_parent_id().is_empty() || win.get_sub_input_focused() {
-                dismiss_sub_input(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, true);
+                dismiss_sub_input(&win, &store_poll, &dock_poll, &comp_poll, &pin_exp_poll, &sync_poll, true);
             }
             dock_poll.borrow_mut().startup_hold = false;
         }
@@ -695,14 +705,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Single-open accordion: toggle expanded parent group (no empty input box rendered!)
+    // Manual sync retry / refresh button inside Settings banner
+    {
+        let weak = app.as_weak();
+        let sync_tx = sync_tx.clone();
+        app.on_retry_sync(move || {
+            if let Some(win) = weak.upgrade() {
+                if !win.get_synced() {
+                    win.set_sync_detail(SharedString::from("正在重试..."));
+                }
+            }
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+        });
+    }
+
+    // Single-open accordion: toggle expanded parent group (does not collapse pinned-expanded groups)
     {
         let weak = app.as_weak();
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         app.on_toggle_expand(move |id| {
             if let Some(win) = weak.upgrade() {
+                let is_pinned = pin_exp.lock().expect("pin_expanded lock").contains(id.as_str());
+                if is_pinned {
+                    return;
+                }
                 let cur = win.get_expanded_parent_id().to_string();
                 if cur == id.as_str() {
                     win.set_expanded_parent_id(SharedString::new());
@@ -714,7 +743,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 win.set_sub_draft_text(SharedString::new());
                 win.set_sub_input_focused(false);
                 win.set_auto_focus_sub_input(false);
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
+    // Per-row thumbtack button: pin/unpin a parent group so it stays permanently expanded
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        app.on_toggle_pin_expand(move |id| {
+            if let Some(win) = weak.upgrade() {
+                let id_str = id.to_string();
+                let now_pinned = {
+                    let mut guard = pin_exp.lock().expect("pin_expanded lock");
+                    if guard.contains(&id_str) {
+                        guard.remove(&id_str);
+                        persist_pinned_expanded(&store, &guard);
+                        false
+                    } else {
+                        guard.insert(id_str.clone());
+                        persist_pinned_expanded(&store, &guard);
+                        true
+                    }
+                };
+                if !now_pinned && win.get_expanded_parent_id().as_str() == id_str.as_str() {
+                    win.set_expanded_parent_id(SharedString::new());
+                }
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -725,6 +784,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_start_add_sub(move |parent_id, after_id| {
             if let Some(win) = weak.upgrade() {
@@ -742,7 +802,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 win.set_adding_sub_after_id(after_id);
                 win.set_sub_draft_text(SharedString::new());
                 win.set_auto_focus_sub_input(true);
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -753,10 +813,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_dismiss_sub_input(move |commit_if_nonempty| {
             if let Some(win) = weak.upgrade() {
-                dismiss_sub_input(&win, &store, &dock, &comp, &sync_tx, commit_if_nonempty);
+                dismiss_sub_input(&win, &store, &dock, &comp, &pin_exp, &sync_tx, commit_if_nonempty);
             }
         });
     }
@@ -767,6 +828,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_submit_new(move |raw| {
             let (priority, title) = parse_priority_prefix(raw.as_str());
@@ -790,7 +852,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.push_outbox(&OutboxOp::Create { item });
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -801,6 +863,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_submit_sub(move |parent_id, after_id, raw| {
             let Some(win) = weak.upgrade() else {
@@ -809,7 +872,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(created_id) =
                 insert_sub_todo(&store, &sync_tx, parent_id.as_str(), after_id.as_str(), raw.as_str())
             else {
-                dismiss_sub_input(&win, &store, &dock, &comp, &sync_tx, false);
+                dismiss_sub_input(&win, &store, &dock, &comp, &pin_exp, &sync_tx, false);
                 return;
             };
             // Keep rapid-fire input right below the newly created item (empty Enter / Esc / click away closes it)
@@ -819,7 +882,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             win.set_expanded_parent_id(parent_id.clone());
             win.set_adding_sub_parent_id(parent_id);
             win.set_auto_focus_sub_input(true);
-            refresh_ui(&win, &store, &dock, &comp);
+            refresh_ui(&win, &store, &dock, &comp, &pin_exp);
         });
     }
 
@@ -829,6 +892,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_complete_item(move |id| {
             let Some(mut item) = store.get_todo(id.as_str()) else {
@@ -848,9 +912,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 },
             });
+            {
+                let mut guard = pin_exp.lock().expect("pin_expanded lock");
+                if guard.remove(id.as_str()) {
+                    persist_pinned_expanded(&store, &guard);
+                }
+            }
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -861,6 +931,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_restore_item(move |id| {
             let Some(mut item) = store.get_todo(id.as_str()) else {
@@ -882,7 +953,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -893,6 +964,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_cycle_priority(move |id| {
             let Some(mut item) = store.get_todo(id.as_str()) else {
@@ -911,7 +983,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -922,15 +994,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_delete_item(move |id| {
             store.mark_deleted(id.as_str(), now_ms());
             store.push_outbox(&OutboxOp::Delete {
                 id: id.to_string(),
             });
+            {
+                let mut guard = pin_exp.lock().expect("pin_expanded lock");
+                if guard.remove(id.as_str()) {
+                    persist_pinned_expanded(&store, &guard);
+                }
+            }
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
-                refresh_ui(&win, &store, &dock, &comp);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
             }
         });
     }
@@ -941,13 +1020,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_start_edit(move |id, title| {
             if let Some(win) = weak.upgrade() {
                 let prev_id = win.get_editing_id().to_string();
                 if !prev_id.is_empty() && prev_id != id.as_str() {
                     let prev_txt = win.get_editing_text().to_string();
-                    commit_inline_edit(&win, &store, &dock, &comp, &sync_tx, &prev_id, &prev_txt);
+                    commit_inline_edit(&win, &store, &dock, &comp, &pin_exp, &sync_tx, &prev_id, &prev_txt);
                 }
                 // If double-clicking a parent with children, keep it expanded while editing its title
                 let has_children = store
@@ -956,7 +1036,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .any(|t| t.parent_id.as_deref() == Some(id.as_str()));
                 if has_children && win.get_expanded_parent_id().as_str() != id.as_str() {
                     win.set_expanded_parent_id(id.clone());
-                    refresh_ui(&win, &store, &dock, &comp);
+                    refresh_ui(&win, &store, &dock, &comp, &pin_exp);
                 }
                 let lines = title.as_str().split('\n').count().max(1) as i32;
                 win.set_editing_id(id);
@@ -971,13 +1051,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_commit_active_edit(move || {
             if let Some(win) = weak.upgrade() {
                 let eid = win.get_editing_id().to_string();
                 if !eid.is_empty() {
                     let etxt = win.get_editing_text().to_string();
-                    commit_inline_edit(&win, &store, &dock, &comp, &sync_tx, &eid, &etxt);
+                    commit_inline_edit(&win, &store, &dock, &comp, &pin_exp, &sync_tx, &eid, &etxt);
                 }
             }
         });
@@ -1012,6 +1093,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_commit_edit(move |id, text| {
             if let Some(win) = weak.upgrade() {
@@ -1020,6 +1102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &store,
                     &dock,
                     &comp,
+                    &pin_exp,
                     &sync_tx,
                     id.as_str(),
                     text.as_str(),
@@ -1034,6 +1117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_save_config(move |raw_uri, clear_local| {
             let Some(win) = weak.upgrade() else {
@@ -1054,13 +1138,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if clear_local {
                 store.clear_all_todos();
+                let mut guard = pin_exp.lock().expect("pin_expanded lock");
+                guard.clear();
+                persist_pinned_expanded(&store, &guard);
             } else {
                 store.requeue_local_for_merge();
             }
             let _ = sync_tx.send(SyncCommand::ReloadConfig(new_cfg));
             win.set_cfg_error(false);
             win.set_cfg_saved_flash(true);
-            refresh_ui(&win, &store, &dock, &comp);
+            refresh_ui(&win, &store, &dock, &comp, &pin_exp);
 
             let weak_f = weak.clone();
             Timer::single_shot(Duration::from_millis(1200), move || {
@@ -1425,11 +1512,19 @@ fn insert_sub_todo(
     Some(item_id)
 }
 
+fn persist_pinned_expanded(store: &LocalStore, set: &HashSet<String>) {
+    let list: Vec<&String> = set.iter().collect();
+    if let Ok(json) = serde_json::to_string(&list) {
+        store.set_meta("pinned_expanded_ids", &json);
+    }
+}
+
 fn dismiss_sub_input(
     win: &AppWindow,
     store: &LocalStore,
     dock: &Rc<RefCell<DockState>>,
     comp: &Arc<Mutex<HashSet<String>>>,
+    pin_exp: &Arc<Mutex<HashSet<String>>>,
     sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
     commit_if_nonempty: bool,
 ) {
@@ -1461,7 +1556,7 @@ fn dismiss_sub_input(
         }
     }
 
-    refresh_ui(win, store, dock, comp);
+    refresh_ui(win, store, dock, comp, pin_exp);
 }
 
 fn commit_inline_edit(
@@ -1469,6 +1564,7 @@ fn commit_inline_edit(
     store: &LocalStore,
     dock: &Rc<RefCell<DockState>>,
     comp: &Arc<Mutex<HashSet<String>>>,
+    pin_exp: &Arc<Mutex<HashSet<String>>>,
     sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
     id: &str,
     text: &str,
@@ -1497,7 +1593,7 @@ fn commit_inline_edit(
             });
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
         }
-        refresh_ui(win, store, dock, comp);
+        refresh_ui(win, store, dock, comp, pin_exp);
     } else {
         apply_window_geometry(win, dock);
     }
@@ -1543,7 +1639,12 @@ fn format_preview(title: &str) -> String {
     }
 }
 
-fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<String>) {
+fn refresh_items_only(
+    app: &AppWindow,
+    store: &LocalStore,
+    completing: &HashSet<String>,
+    pinned_expanded: &HashSet<String>,
+) {
     let items = store.list_visible();
 
     // Index parent titles & children counts across all non-deleted items
@@ -1595,13 +1696,16 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
         sub_done: 0,
         sub_total: 0,
         expanded: false,
+        pin_expanded: false,
     };
 
     for t in top_active {
         let (sub_done, sub_total) = sub_counts.get(&t.id).copied().unwrap_or((0, 0));
+        let is_pin_expanded = sub_total > 0 && pinned_expanded.contains(&t.id);
         let is_adding_here = !adding_pid.is_empty() && adding_pid == t.id;
-        let is_expanded = (!expanded_id.is_empty() && expanded_id == t.id) || is_adding_here;
-        if is_expanded {
+        let is_selected_expanded = !expanded_id.is_empty() && expanded_id == t.id;
+        let is_expanded = is_pin_expanded || is_selected_expanded || is_adding_here;
+        if is_selected_expanded || is_adding_here {
             expanded_still_exists = true;
         }
         let is_comp = completing.contains(&t.id);
@@ -1621,6 +1725,7 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
             sub_done,
             sub_total,
             expanded: is_expanded,
+            pin_expanded: is_pin_expanded,
         });
 
         if is_expanded {
@@ -1643,6 +1748,7 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
                         sub_done: 0,
                         sub_total: 0,
                         expanded: false,
+                        pin_expanded: false,
                     });
                     // Insert on-demand sub-input right after the specific child whose '+' was clicked
                     if is_adding_here && !adding_after.is_empty() && adding_after == cid {
@@ -1713,10 +1819,12 @@ fn refresh_ui(
     store: &LocalStore,
     dock: &Rc<RefCell<DockState>>,
     completing: &Arc<Mutex<HashSet<String>>>,
+    pinned_expanded: &Arc<Mutex<HashSet<String>>>,
 ) {
     {
         let guard = completing.lock().expect("completing lock");
-        refresh_items_only(app, store, &guard);
+        let pguard = pinned_expanded.lock().expect("pin_expanded lock");
+        refresh_items_only(app, store, &guard, &pguard);
     }
     apply_window_geometry(app, dock);
 }

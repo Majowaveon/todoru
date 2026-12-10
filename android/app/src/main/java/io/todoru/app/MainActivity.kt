@@ -47,6 +47,7 @@ class MainActivity : Activity() {
             val subDone: Int = 0,
             val subTotal: Int = 0,
             val expanded: Boolean = false,
+            val pinExpanded: Boolean = false,
             val parentLabel: String? = null
         ) : ListRow()
 
@@ -498,19 +499,23 @@ class MainActivity : Activity() {
         }
         completed.sortByDescending { it.completedAt ?: it.updatedAt }
 
+        val pinnedSet = store.pinnedExpandedIds()
         val rows = mutableListOf<ListRow>()
         var expandedStillExists = false
         for (p in topActive) {
             val counts = subCounts[p.id] ?: (0 to 0)
-            val isExpanded = expandedParentId == p.id
-            if (isExpanded) expandedStillExists = true
+            val isPinExp = counts.second > 0 && pinnedSet.contains(p.id)
+            val isSelectedExp = expandedParentId == p.id
+            val isExpanded = isPinExp || isSelectedExp
+            if (isSelectedExp) expandedStillExists = true
             rows.add(
                 ListRow.Todo(
                     item = p,
                     isSub = false,
                     subDone = counts.first,
                     subTotal = counts.second,
-                    expanded = isExpanded
+                    expanded = isExpanded,
+                    pinExpanded = isPinExp
                 )
             )
             if (isExpanded) {
@@ -587,6 +592,7 @@ class MainActivity : Activity() {
                     val title = view.findViewById<TextView>(R.id.widget_item_title)
                     val badge = view.findViewById<TextView>(R.id.widget_item_badge)
                     val addSubBtn = view.findViewById<TextView>(R.id.widget_item_add_sub)
+                    val pinBtn = view.findViewById<ImageView>(R.id.widget_item_pin)
 
                     prio.setBackgroundColor(
                         when (item.priority) {
@@ -621,8 +627,10 @@ class MainActivity : Activity() {
                             )
                         )
                         badge.setOnClickListener {
-                            expandedParentId = if (expandedParentId == item.id) null else item.id
-                            render()
+                            if (!row.pinExpanded) {
+                                expandedParentId = if (expandedParentId == item.id) null else item.id
+                                render()
+                            }
                         }
                     } else {
                         badge.visibility = View.GONE
@@ -639,6 +647,23 @@ class MainActivity : Activity() {
                     } else {
                         addSubBtn.visibility = View.GONE
                         addSubBtn.setOnClickListener(null)
+                    }
+
+                    // Thumbtack pin button on parent rows with sub-todos to keep group permanently expanded
+                    if (!row.isSub && !item.done && row.subTotal > 0) {
+                        pinBtn.visibility = View.VISIBLE
+                        pinBtn.setImageResource(if (row.pinExpanded) R.drawable.ic_pin_on else R.drawable.ic_pin_off)
+                        pinBtn.setOnClickListener {
+                            val nowPinned = store.togglePinnedExpanded(item.id)
+                            if (!nowPinned && expandedParentId == item.id) {
+                                expandedParentId = null
+                            }
+                            render()
+                            FloatingEdgeService.notifyRefresh(this@MainActivity)
+                        }
+                    } else {
+                        pinBtn.visibility = View.GONE
+                        pinBtn.setOnClickListener(null)
                     }
 
                     prio.setOnClickListener {
@@ -669,8 +694,10 @@ class MainActivity : Activity() {
                         },
                         onTap = {
                             if (!row.isSub && !item.done && row.subTotal > 0) {
-                                expandedParentId = if (expandedParentId == item.id) null else item.id
-                                render()
+                                if (!row.pinExpanded) {
+                                    expandedParentId = if (expandedParentId == item.id) null else item.id
+                                    render()
+                                }
                             } else {
                                 showEditDialog(item)
                             }

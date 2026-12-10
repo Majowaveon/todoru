@@ -289,12 +289,15 @@ class FloatingEdgeService : Service() {
                 topActive.add(t)
             }
         }
+        val pinnedSet = store.pinnedExpandedIds()
         val rows = mutableListOf<OverlayRow>()
         var expandedExists = false
         for (p in topActive) {
             val c = counts[p.id] ?: (0 to 0)
-            val isExp = expandedParentId == p.id
-            if (isExp) expandedExists = true
+            val isPinExp = c.second > 0 && pinnedSet.contains(p.id)
+            val isSelectedExp = expandedParentId == p.id
+            val isExp = isPinExp || isSelectedExp
+            if (isSelectedExp) expandedExists = true
             rows.add(OverlayRow(p, isSub = false, subDone = c.first, subTotal = c.second, expanded = isExp))
             if (isExp) {
                 activeKids[p.id]?.forEach { kid ->

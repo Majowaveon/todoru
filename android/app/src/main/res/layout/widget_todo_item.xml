@@ -47,12 +47,22 @@
 
     <TextView
         android:id="@+id/widget_item_add_sub"
-        android:layout_width="30dp"
+        android:layout_width="28dp"
         android:layout_height="34dp"
         android:gravity="center"
         android:text="+"
         android:textColor="#66E6E8EC"
         android:textSize="16sp"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/widget_item_pin"
+        android:layout_width="28dp"
+        android:layout_height="34dp"
+        android:padding="7dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_pin_off"
+        android:contentDescription=""
         android:visibility="gone" />
 
 </LinearLayout>
