@@ -50,7 +50,6 @@ class MainActivity : Activity() {
             val parentLabel: String? = null
         ) : ListRow()
 
-        data class AddSubRow(val parentId: String) : ListRow()
         data class DateHeader(val label: String) : ListRow()
     }
 
@@ -431,7 +430,7 @@ class MainActivity : Activity() {
     private fun showRowMenu(item: TodoItem) {
         val isTopActive = item.parentId == null && !item.done
         val actions = if (isTopActive) {
-            arrayOf("添加子待办", "完成并归档", "切换优先级", "删除")
+            arrayOf("添加子待办", "编辑标题", "完成并归档", "切换优先级", "删除")
         } else {
             arrayOf(if (item.done) "恢复为待办" else "完成并归档", "切换优先级", "删除")
         }
@@ -445,9 +444,13 @@ class MainActivity : Activity() {
                             showAddSubDialog(item.id)
                             return@setItems
                         }
-                        1 -> store.toggleDoneLocal(item.id)
-                        2 -> store.cyclePriorityLocal(item.id)
-                        3 -> store.deleteLocal(item.id)
+                        1 -> {
+                            showEditDialog(item)
+                            return@setItems
+                        }
+                        2 -> store.toggleDoneLocal(item.id)
+                        3 -> store.cyclePriorityLocal(item.id)
+                        4 -> store.deleteLocal(item.id)
                     }
                 } else {
                     when (which) {
@@ -514,7 +517,6 @@ class MainActivity : Activity() {
                 activeChildren[p.id]?.forEach { child ->
                     rows.add(ListRow.Todo(item = child, isSub = true))
                 }
-                rows.add(ListRow.AddSubRow(p.id))
             }
         }
         if (expandedParentId != null && !expandedStillExists) {
@@ -551,11 +553,10 @@ class MainActivity : Activity() {
         override fun getCount(): Int = rows.size
         override fun getItem(position: Int): Any = rows[position]
         override fun getItemId(position: Int): Long = position.toLong()
-        override fun getViewTypeCount(): Int = 3
+        override fun getViewTypeCount(): Int = 2
         override fun getItemViewType(position: Int): Int = when (rows[position]) {
             is ListRow.Todo -> 0
             is ListRow.DateHeader -> 1
-            is ListRow.AddSubRow -> 2
         }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
@@ -567,17 +568,6 @@ class MainActivity : Activity() {
                         setPadding(12, 10, 12, 4)
                     }
                     tv.text = row.label
-                    return tv
-                }
-
-                is ListRow.AddSubRow -> {
-                    val tv = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
-                        textSize = 12.5f
-                        setTextColor(Color.parseColor("#66E6E8EC"))
-                        setPadding(dp(36).toInt(), dp(6).toInt(), dp(12).toInt(), dp(8).toInt())
-                    }
-                    tv.text = "+ 添加子待办"
-                    tv.setOnClickListener { showAddSubDialog(row.parentId) }
                     return tv
                 }
 
@@ -596,6 +586,7 @@ class MainActivity : Activity() {
                     val check = view.findViewById<ImageView>(R.id.widget_item_check)
                     val title = view.findViewById<TextView>(R.id.widget_item_title)
                     val badge = view.findViewById<TextView>(R.id.widget_item_badge)
+                    val addSubBtn = view.findViewById<TextView>(R.id.widget_item_add_sub)
 
                     prio.setBackgroundColor(
                         when (item.priority) {
@@ -638,6 +629,18 @@ class MainActivity : Activity() {
                         badge.setOnClickListener(null)
                     }
 
+                    // Trailing '+' on active rows adds a sub-todo (never leaves an empty placeholder row)
+                    if (!item.done) {
+                        addSubBtn.visibility = View.VISIBLE
+                        val targetParentId = if (row.isSub) (item.parentId ?: item.id) else item.id
+                        addSubBtn.setOnClickListener {
+                            showAddSubDialog(targetParentId)
+                        }
+                    } else {
+                        addSubBtn.visibility = View.GONE
+                        addSubBtn.setOnClickListener(null)
+                    }
+
                     prio.setOnClickListener {
                         store.cyclePriorityLocal(item.id)
                         render()
@@ -653,7 +656,7 @@ class MainActivity : Activity() {
                         triggerSync()
                     }
 
-                    // Swipe left/right to archive; tap text to edit/view; long-press for menu
+                    // Swipe left/right to archive; tap parent with children to expand/collapse; tap leaf to edit
                     SwipeTodoTouchHelper.attach(
                         view = view,
                         thresholdPx = dp(80),
@@ -664,7 +667,14 @@ class MainActivity : Activity() {
                             FloatingEdgeService.notifyRefresh(this@MainActivity)
                             triggerSync()
                         },
-                        onTap = { showEditDialog(item) },
+                        onTap = {
+                            if (!row.isSub && !item.done && row.subTotal > 0) {
+                                expandedParentId = if (expandedParentId == item.id) null else item.id
+                                render()
+                            } else {
+                                showEditDialog(item)
+                            }
+                        },
                         onLongPress = { showRowMenu(item) }
                     )
                     return view

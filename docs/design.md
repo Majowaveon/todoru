@@ -33,10 +33,10 @@
   - Both quick-add and inline edit support `Shift + Enter` for newline and `Enter` to submit.
   - Multiline items display only the first line followed by `···` when collapsed.
   - **Single-click** any active task text to expand and edit inline in-place (zero vertical baseline shift); clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
-- **Single-Level Sub-Todos (Single-Open Accordion)**:
-  - Any top-level todo can become a long-running group/project simply by hovering its row and clicking `+` (or long-pressing → `添加子待办` on Android) — no separate "create group" mode.
+- **Single-Level Sub-Todos (Single-Open Accordion, Zero Persistent Empty Input)**:
   - Strict **1-level hierarchy** (`parent_id`); at most **1 group expanded at a time** to keep the narrow edge card clean and clutter-free.
-  - Collapsed parents display a subtle right-aligned progress badge (`2/5 ▾` / `2/5 ▴`) and a subtle inner circle indicator; expanded parents show indented active sub-todos plus an inline `+` sub-todo input row directly underneath.
+  - **Select to expand**: clicking a parent with sub-todos (or its `2/5 ▾` badge) toggles its expanded children with **no dangling empty input row**; double-clicking the parent title edits it inline (normal todos & sub-todos remain single-click to edit).
+  - **Trailing `+` on every active row**: clicking `+` on a parent/normal row opens an on-demand focused sub-todo input at the end of that group; clicking `+` on a child row inserts an on-demand focused sibling input directly underneath it. Empty `Enter`, `Esc`, clicking away, or losing OS foreground immediately dismisses the temporary input row so zero empty inputs ever linger.
   - **Manual parent completion**: completing all sub-todos never auto-archives the parent (long-running tasks remain open until you manually check the parent).
   - Completed sub-todos archive immediately into the bottom `▾` history prefixed with `Parent / Sub`.
 - **Completed Section**: Downward chevron `▾` divider sits **above** the bottom input box so the input stays anchored at the bottom. Auto-height caps at **50% screen height** with smooth internal scrolling.

@@ -35,6 +35,8 @@ export component AppWindow inherits Window {
     in-out property <bool> sub-input-focused: false;
     in-out property <bool> auto-focus-sub-input: false;
     in-out property <string> expanded-parent-id: "";
+    in-out property <string> adding-sub-parent-id: "";
+    in-out property <string> adding-sub-after-id: "";
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
     in-out property <int> editing-lines: 1;
@@ -51,8 +53,8 @@ export component AppWindow inherits Window {
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
-    // True whenever any text input (quick-add, inline sub-add, inline todo edit, or settings inputs) has internal focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.editing-id != "");
+    // True whenever any text input (quick-add, on-demand sub-add, inline todo edit, or settings inputs) has internal focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -61,9 +63,10 @@ export component AppWindow inherits Window {
     callback close-settings();
     callback toggle-completed();
     callback toggle-expand(string);
-    callback start-add-sub(string);
+    callback start-add-sub(string, string);
     callback submit-new(string);
-    callback submit-sub(string, string);
+    callback submit-sub(string, string, string);
+    callback dismiss-sub-input(bool);
     callback complete-item(string);
     callback restore-item(string);
     callback cycle-priority(string);
@@ -102,12 +105,8 @@ export component AppWindow inherits Window {
                 if (root.editing-id != "") {
                     root.cancel-edit();
                     return accept;
-                } else if (root.sub-input-focused && root.sub-draft-text != "") {
-                    root.sub-draft-text = "";
-                    return accept;
-                } else if (root.sub-input-focused && root.expanded-parent-id != "") {
-                    root.sub-input-focused = false;
-                    root.toggle-expand(root.expanded-parent-id);
+                } else if (root.adding-sub-parent-id != "") {
+                    root.dismiss-sub-input(false);
                     return accept;
                 } else if (root.settings-open) {
                     root.close-settings();
@@ -214,6 +213,7 @@ export component AppWindow inherits Window {
                         pointer-event(ev) => {
                             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                                 root.commit-active-edit();
+                                root.dismiss-sub-input(true);
                                 self.dragging = true;
                                 root.drag-start();
                             } else if (ev.kind == PointerEventKind.up) {
@@ -646,11 +646,14 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     content-height: list-col.preferred-height;
 
-                    // Clicking blank empty space inside the list commits any active inline edit
+                    // Clicking blank empty space inside the list commits any active inline edit or sub-input
                     TouchArea {
                         width: 100%;
                         height: 100%;
-                        clicked => { root.commit-active-edit(); }
+                        clicked => {
+                            root.commit-active-edit();
+                            root.dismiss-sub-input(true);
+                        }
                         moved => { root.panel-pointer-moved(); }
                     }
 
@@ -683,7 +686,7 @@ export component AppWindow inherits Window {
                                 moved => { root.panel-pointer-moved(); }
                             }
 
-                            // Inline sub-todo input row (appears at bottom of currently expanded parent)
+                            // On-demand temporary sub-todo input row (ONLY rendered after clicking '+' on a parent or child!)
                             if item.is-sub-input: sub-scope := FocusScope {
                                 width: parent.width;
                                 height: parent.height;
@@ -691,8 +694,10 @@ export component AppWindow inherits Window {
                                 capture-key-pressed(ev) => {
                                     if (ev.text == Key.Return && !ev.modifiers.shift) {
                                         if (root.sub-draft-text != "") {
-                                            root.submit-sub(item.parent-id, root.sub-draft-text);
+                                            root.submit-sub(item.parent-id, root.adding-sub-after-id, root.sub-draft-text);
                                             root.sub-draft-text = "";
+                                        } else {
+                                            root.dismiss-sub-input(false);
                                         }
                                         return accept;
                                     }
@@ -709,7 +714,7 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: "+";
                                         font-size: 13px;
-                                        color: root.sub-input-focused ? #FFFFFF66 : #FFFFFF30;
+                                        color: #3FB950AA;
                                         vertical-alignment: center;
                                     }
 
@@ -717,7 +722,7 @@ export component AppWindow inherits Window {
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
                                         font-size: 12.5px;
-                                        color: #E6E8EC;
+                                        color: #FFFFFF;
                                         text <=> root.sub-draft-text;
                                         single-line: true;
                                         init => {
@@ -849,8 +854,22 @@ export component AppWindow inherits Window {
                                     if !is-editing: text-click := TouchArea {
                                         width: 100%;
                                         height: 100%;
+                                        mouse-cursor: (!item.is-sub && item.sub-total > 0) ? pointer : default;
                                         moved => { root.panel-pointer-moved(); }
-                                        clicked => { root.start-edit(item.id, item.title); }
+                                        clicked => {
+                                            root.dismiss-sub-input(true);
+                                            if (!item.is-sub && item.sub-total > 0) {
+                                                root.commit-active-edit();
+                                                root.toggle-expand(item.id);
+                                            } else {
+                                                root.start-edit(item.id, item.title);
+                                            }
+                                        }
+                                        double-clicked => {
+                                            if (!item.is-sub && item.sub-total > 0) {
+                                                root.start-edit(item.id, item.title);
+                                            }
+                                        }
 
                                         Text {
                                             width: 100%;
@@ -871,6 +890,7 @@ export component AppWindow inherits Window {
                                     mouse-cursor: pointer;
                                     clicked => {
                                         root.commit-active-edit();
+                                        root.dismiss-sub-input(true);
                                         root.toggle-expand(item.id);
                                     }
                                     moved => { root.panel-pointer-moved(); }
@@ -895,14 +915,20 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                // Hover '+' icon on top-level tasks to add a sub-todo directly (turns any task into a group)
-                                if !item.is-sub: addsub-touch := TouchArea {
+                                // Hover '+' icon at the end of EVERY active row:
+                                // - On parent/normal row: adds a new sub-todo under this row
+                                // - On sub-todo row: adds a sibling sub-todo right below this row
+                                addsub-touch := TouchArea {
                                     width: (row-touch.has-hover || addsub-touch.has-hover || is-editing) ? 20px : 0px;
                                     height: 100%;
                                     mouse-cursor: pointer;
                                     clicked => {
                                         root.commit-active-edit();
-                                        root.start-add-sub(item.id);
+                                        if (item.is-sub) {
+                                            root.start-add-sub(item.parent-id, item.id);
+                                        } else {
+                                            root.start-add-sub(item.id, "");
+                                        }
                                     }
                                     moved => { root.panel-pointer-moved(); }
 
@@ -913,7 +939,7 @@ export component AppWindow inherits Window {
                                         height: 12px;
                                         viewbox-width: 12;
                                         viewbox-height: 12;
-                                        stroke: addsub-touch.has-hover ? #E6E8EC : #FFFFFF55;
+                                        stroke: addsub-touch.has-hover ? #3FB950 : #FFFFFF55;
                                         stroke-width: 1.4px;
                                         commands: "M 6 2 L 6 10 M 2 6 L 10 6";
                                     }
@@ -1149,6 +1175,7 @@ export component AppWindow inherits Window {
                             changed has-focus => {
                                 if (self.has-focus) {
                                     root.commit-active-edit();
+                                    root.dismiss-sub-input(true);
                                 }
                             }
                         }

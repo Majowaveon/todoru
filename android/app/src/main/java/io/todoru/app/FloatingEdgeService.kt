@@ -384,11 +384,19 @@ class FloatingEdgeService : Service() {
             }
             check.setOnClickListener { commitArchive() }
 
-            // Swipe left/right to archive; tapping text does not accidentally archive
+            // Swipe left/right to archive; tap parent with children to expand/collapse
             SwipeTodoTouchHelper.attach(
                 view = view,
                 thresholdPx = dp(68).toFloat(),
-                onSwipeCommit = commitArchive
+                onSwipeCommit = commitArchive,
+                onTap = if (!row.isSub && row.subTotal > 0) {
+                    {
+                        expandedParentId = if (expandedParentId == item.id) null else item.id
+                        refreshOverlayRows()
+                    }
+                } else {
+                    null
+                }
             )
             return view
         }

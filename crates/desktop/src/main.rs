@@ -392,8 +392,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let etxt = win.get_editing_text().to_string();
                 commit_inline_edit(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, &eid, &etxt);
             }
-            if win.get_sub_input_focused() {
-                win.set_sub_input_focused(false);
+            if !win.get_adding_sub_parent_id().is_empty() || win.get_sub_input_focused() {
+                dismiss_sub_input(&win, &store_poll, &dock_poll, &comp_poll, &sync_poll, true);
             }
             dock_poll.borrow_mut().startup_hold = false;
         }
@@ -695,7 +695,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Single-open accordion: toggle expanded parent group
+    // Single-open accordion: toggle expanded parent group (no empty input box rendered!)
     {
         let weak = app.as_weak();
         let store = store.clone();
@@ -706,32 +706,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let cur = win.get_expanded_parent_id().to_string();
                 if cur == id.as_str() {
                     win.set_expanded_parent_id(SharedString::new());
-                    win.set_sub_input_focused(false);
                 } else {
                     win.set_expanded_parent_id(id);
                 }
+                win.set_adding_sub_parent_id(SharedString::new());
+                win.set_adding_sub_after_id(SharedString::new());
                 win.set_sub_draft_text(SharedString::new());
+                win.set_sub_input_focused(false);
                 win.set_auto_focus_sub_input(false);
                 refresh_ui(&win, &store, &dock, &comp);
             }
         });
     }
 
-    // Hover '+' on a top-level task: expand it (collapsing any other) and focus its inline sub-todo input
+    // Hover '+' on a parent or child row: open an on-demand focused sub-todo input row
     {
         let weak = app.as_weak();
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
-        app.on_start_add_sub(move |id| {
+        let sync_tx = sync_tx.clone();
+        app.on_start_add_sub(move |parent_id, after_id| {
             if let Some(win) = weak.upgrade() {
-                let cur = win.get_expanded_parent_id().to_string();
-                if cur != id.as_str() {
-                    win.set_sub_draft_text(SharedString::new());
+                // Commit any existing non-empty sub-draft before moving the input row
+                if !win.get_adding_sub_parent_id().is_empty()
+                    && !win.get_sub_draft_text().trim().is_empty()
+                {
+                    let prev_pid = win.get_adding_sub_parent_id().to_string();
+                    let prev_after = win.get_adding_sub_after_id().to_string();
+                    let prev_draft = win.get_sub_draft_text().to_string();
+                    insert_sub_todo(&store, &sync_tx, &prev_pid, &prev_after, &prev_draft);
                 }
-                win.set_expanded_parent_id(id);
+                win.set_expanded_parent_id(parent_id.clone());
+                win.set_adding_sub_parent_id(parent_id);
+                win.set_adding_sub_after_id(after_id);
+                win.set_sub_draft_text(SharedString::new());
                 win.set_auto_focus_sub_input(true);
                 refresh_ui(&win, &store, &dock, &comp);
+            }
+        });
+    }
+
+    // Dismiss on-demand temporary sub-todo input (optionally committing non-empty text first)
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_dismiss_sub_input(move |commit_if_nonempty| {
+            if let Some(win) = weak.upgrade() {
+                dismiss_sub_input(&win, &store, &dock, &comp, &sync_tx, commit_if_nonempty);
             }
         });
     }
@@ -770,42 +795,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Submit new sub-todo under an expanded parent (stays expanded & keeps focus for rapid entry)
+    // Submit new sub-todo from on-demand input (rapid-fire entry; empty Enter / Esc / click away dismisses it)
     {
         let weak = app.as_weak();
         let store = store.clone();
         let dock = dock.clone();
         let comp = completing_ids.clone();
         let sync_tx = sync_tx.clone();
-        app.on_submit_sub(move |parent_id, raw| {
-            let pid = parent_id.trim().to_string();
-            if pid.is_empty() {
+        app.on_submit_sub(move |parent_id, after_id, raw| {
+            let Some(win) = weak.upgrade() else {
                 return;
-            }
-            let (priority, title) = parse_priority_prefix(raw.as_str());
-            if title.is_empty() {
-                return;
-            }
-            let now = now_ms();
-            let item = TodoItem {
-                id: new_id(),
-                title,
-                done: false,
-                priority,
-                sort_order: store.next_sort_order(),
-                created_at: now,
-                updated_at: now,
-                completed_at: None,
-                parent_id: Some(pid),
-                deleted: false,
             };
-            store.upsert_todo(&item);
-            store.push_outbox(&OutboxOp::Create { item });
-            let _ = sync_tx.send(SyncCommand::FlushAndSync);
-            if let Some(win) = weak.upgrade() {
-                win.set_auto_focus_sub_input(true);
-                refresh_ui(&win, &store, &dock, &comp);
+            let Some(created_id) =
+                insert_sub_todo(&store, &sync_tx, parent_id.as_str(), after_id.as_str(), raw.as_str())
+            else {
+                dismiss_sub_input(&win, &store, &dock, &comp, &sync_tx, false);
+                return;
+            };
+            // Keep rapid-fire input right below the newly created item (empty Enter / Esc / click away closes it)
+            if !after_id.is_empty() {
+                win.set_adding_sub_after_id(SharedString::from(created_id));
             }
+            win.set_expanded_parent_id(parent_id.clone());
+            win.set_adding_sub_parent_id(parent_id);
+            win.set_auto_focus_sub_input(true);
+            refresh_ui(&win, &store, &dock, &comp);
         });
     }
 
@@ -934,6 +948,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !prev_id.is_empty() && prev_id != id.as_str() {
                     let prev_txt = win.get_editing_text().to_string();
                     commit_inline_edit(&win, &store, &dock, &comp, &sync_tx, &prev_id, &prev_txt);
+                }
+                // If double-clicking a parent with children, keep it expanded while editing its title
+                let has_children = store
+                    .list_visible()
+                    .iter()
+                    .any(|t| t.parent_id.as_deref() == Some(id.as_str()));
+                if has_children && win.get_expanded_parent_id().as_str() != id.as_str() {
+                    win.set_expanded_parent_id(id.clone());
+                    refresh_ui(&win, &store, &dock, &comp);
                 }
                 let lines = title.as_str().split('\n').count().max(1) as i32;
                 win.set_editing_id(id);
@@ -1341,6 +1364,106 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn insert_sub_todo(
+    store: &LocalStore,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+    parent_id: &str,
+    after_id: &str,
+    raw: &str,
+) -> Option<String> {
+    let pid = parent_id.trim();
+    if pid.is_empty() {
+        return None;
+    }
+    let (priority, title) = parse_priority_prefix(raw);
+    if title.is_empty() {
+        return None;
+    }
+
+    let sort_order = if !after_id.trim().is_empty() {
+        let kids: Vec<TodoItem> = store
+            .list_visible()
+            .into_iter()
+            .filter(|t| !t.done && t.parent_id.as_deref() == Some(pid))
+            .collect();
+        if let Some(idx) = kids.iter().position(|k| k.id == after_id) {
+            if idx + 1 < kids.len() {
+                let a = kids[idx].sort_order;
+                let b = kids[idx + 1].sort_order;
+                if (b - a).abs() > 1e-6 {
+                    (a + b) / 2.0
+                } else {
+                    a + 0.5
+                }
+            } else {
+                kids[idx].sort_order + 1000.0
+            }
+        } else {
+            store.next_sort_order()
+        }
+    } else {
+        store.next_sort_order()
+    };
+
+    let now = now_ms();
+    let item_id = new_id();
+    let item = TodoItem {
+        id: item_id.clone(),
+        title,
+        done: false,
+        priority,
+        sort_order,
+        created_at: now,
+        updated_at: now,
+        completed_at: None,
+        parent_id: Some(pid.to_string()),
+        deleted: false,
+    };
+    store.upsert_todo(&item);
+    store.push_outbox(&OutboxOp::Create { item });
+    let _ = sync_tx.send(SyncCommand::FlushAndSync);
+    Some(item_id)
+}
+
+fn dismiss_sub_input(
+    win: &AppWindow,
+    store: &LocalStore,
+    dock: &Rc<RefCell<DockState>>,
+    comp: &Arc<Mutex<HashSet<String>>>,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+    commit_if_nonempty: bool,
+) {
+    let adding_pid = win.get_adding_sub_parent_id().to_string();
+    let adding_after = win.get_adding_sub_after_id().to_string();
+    let draft = win.get_sub_draft_text().to_string();
+    if adding_pid.is_empty() && !win.get_sub_input_focused() {
+        return;
+    }
+
+    win.set_adding_sub_parent_id(SharedString::new());
+    win.set_adding_sub_after_id(SharedString::new());
+    win.set_sub_draft_text(SharedString::new());
+    win.set_sub_input_focused(false);
+    win.set_auto_focus_sub_input(false);
+
+    if commit_if_nonempty && !adding_pid.is_empty() && !draft.trim().is_empty() {
+        insert_sub_todo(store, sync_tx, &adding_pid, &adding_after, &draft);
+    }
+
+    // If user clicked '+' on a normal task and cancelled without adding any child, collapse it cleanly
+    if !adding_pid.is_empty() && win.get_expanded_parent_id().as_str() == adding_pid.as_str() {
+        let has_children = store
+            .list_visible()
+            .iter()
+            .any(|t| t.parent_id.as_deref() == Some(adding_pid.as_str()));
+        if !has_children {
+            win.set_expanded_parent_id(SharedString::new());
+        }
+    }
+
+    refresh_ui(win, store, dock, comp);
+}
+
 fn commit_inline_edit(
     win: &AppWindow,
     store: &LocalStore,
@@ -1454,12 +1577,30 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
     }
 
     let expanded_id = app.get_expanded_parent_id().to_string();
+    let adding_pid = app.get_adding_sub_parent_id().to_string();
+    let adding_after = app.get_adding_sub_after_id().to_string();
     let mut expanded_still_exists = false;
     let mut active: Vec<UiTodo> = Vec::new();
 
+    let make_sub_input_row = |pid: &str| UiTodo {
+        id: SharedString::from(format!("__sub_input_{pid}")),
+        parent_id: SharedString::from(pid),
+        title: SharedString::new(),
+        preview: SharedString::new(),
+        done: false,
+        completing: false,
+        priority: 0,
+        is_sub: true,
+        is_sub_input: true,
+        sub_done: 0,
+        sub_total: 0,
+        expanded: false,
+    };
+
     for t in top_active {
         let (sub_done, sub_total) = sub_counts.get(&t.id).copied().unwrap_or((0, 0));
-        let is_expanded = !expanded_id.is_empty() && expanded_id == t.id;
+        let is_adding_here = !adding_pid.is_empty() && adding_pid == t.id;
+        let is_expanded = (!expanded_id.is_empty() && expanded_id == t.id) || is_adding_here;
         if is_expanded {
             expanded_still_exists = true;
         }
@@ -1483,8 +1624,10 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
         });
 
         if is_expanded {
+            let mut inserted_input = false;
             if let Some(kids) = active_children.remove(&pid) {
                 for c in kids {
+                    let cid = c.id.clone();
                     let c_comp = completing.contains(&c.id);
                     let c_preview = format_preview(&c.title);
                     active.push(UiTodo {
@@ -1501,28 +1644,24 @@ fn refresh_items_only(app: &AppWindow, store: &LocalStore, completing: &HashSet<
                         sub_total: 0,
                         expanded: false,
                     });
+                    // Insert on-demand sub-input right after the specific child whose '+' was clicked
+                    if is_adding_here && !adding_after.is_empty() && adding_after == cid {
+                        active.push(make_sub_input_row(&pid));
+                        inserted_input = true;
+                    }
                 }
             }
-            // Inline sub-todo input row right below expanded group's children
-            active.push(UiTodo {
-                id: SharedString::from(format!("__sub_input_{pid}")),
-                parent_id: SharedString::from(&pid),
-                title: SharedString::new(),
-                preview: SharedString::new(),
-                done: false,
-                completing: false,
-                priority: 0,
-                is_sub: true,
-                is_sub_input: true,
-                sub_done: 0,
-                sub_total: 0,
-                expanded: false,
-            });
+            // Only render temporary sub-input row when '+' was explicitly clicked!
+            if is_adding_here && !inserted_input {
+                active.push(make_sub_input_row(&pid));
+            }
         }
     }
 
-    if !expanded_id.is_empty() && !expanded_still_exists {
+    if (!expanded_id.is_empty() || !adding_pid.is_empty()) && !expanded_still_exists {
         app.set_expanded_parent_id(SharedString::new());
+        app.set_adding_sub_parent_id(SharedString::new());
+        app.set_adding_sub_after_id(SharedString::new());
         app.set_sub_input_focused(false);
         app.set_sub_draft_text(SharedString::new());
     }
