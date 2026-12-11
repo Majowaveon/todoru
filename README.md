@@ -1,52 +1,57 @@
 # todoru
 
-Ultra-lightweight, zero-chrome, self-hosted multi-device todo list (*Tuturu~*).
+**中文** | [English](README_EN.md)
 
-## Highlights
+一款极简、深色半透明、贴边悬浮的多端同步待办工具（名字谐音《命运石之门》椎名真由理的口癖 *Tuturu~*）。
 
-- **Near-Zero Footprint**:
-  - **Server (`todoru-server`)**: Rust + Axum + SQLite WAL + SSE (~2.6 MB binary, ~5 MB RSS, 0% idle CPU).
-  - **Desktop (`todoru-desktop`)**: Rust + Slint software renderer (Windows / macOS / Linux, ~7 MB private RAM, no Electron/WebView2).
-  - **CLI (`todoru`)**: ~1.8 MB single binary with `--json` output for terminal & AI workflows.
-  - **Android (`todoru-android.apk`)**: ~400 KB pure native Kotlin APK, **0 MB** background memory in widget mode.
-- **Zero-Chrome Dark Translucent UI**: Only your tasks — no headers, stat bars, or clutter.
-- **Effortless Onboarding & Sync**:
-  - First launch automatically bootstraps a personal token (`POST /api/bootstrap`).
-  - Sync across devices by exporting/importing one `todoru://...#token` URI (with option to clear or merge local todos on import).
-- **Desktop Interactions**:
-  - Free-floating drag across single/multi-monitor setups; magnetic snap on outer edges and dual-monitor middle seams (with break-through drag), collapsing into a visible D-shaped semi-circular pull-tab (`todoru`).
-  - Edge & corner resizing, `Alt + Space` global quick-add, `Shift + Enter` multiline todos (collapsed to first line + `···`), single-click inline edit, instant archive grouped by completion date, Windows autostart toggle, and **silent auto-update** (proxy `127.0.0.1:7890` → automatic direct fallback + SHA-256 verification).
-- **Android Dual Mode**:
-  - **Home Screen Widget** (0 background battery/RAM, checkbox-only tap to prevent accidental archives) + one-tap pin from Settings.
-  - **Optional Global Floating Edge Tab** over any app (toggleable in Settings) + **horizontal swipe-to-archive** in both app and overlay, plus in-app auto-updater.
+打开电脑第一眼看到待办，拿起手机第一眼看到待办——除了你写下的任务，界面几乎没有任何多余文字。
 
-## Download
+## 资源占用
 
-Grab the latest bare binaries directly from [GitHub Releases (Latest)](https://github.com/Majowaveon/todoru/releases/latest):
-- **Windows Installer**: `todoru-setup-windows-x86_64-<ver>.exe` (recommended — installs to `%LOCALAPPDATA%\todoru` with Start Menu & Uninstaller, supports silent in-place updates)
-- **Windows Portable**: `todoru-portable-windows-x86_64-<ver>.exe` (single-file green edition, also supports silent in-place self-updates)
-- **Windows CLI**: `todoru-cli-windows-x86_64-<ver>.exe` (`todoru update` to self-update)
-- **Android**: `todoru-android-<ver>.apk`
-- **Linux Server**: `todoru-server-linux-x86_64-<ver>`
+| 平台 | 内存占用 | 硬盘占用 | CPU |
+| :--- | :---: | :---: | :---: |
+| **Windows 桌面端** | ~5 MB | ~11 MB | ~0% |
+| **Linux 服务端** | ~5.6 MB | ~2.6 MB | 0.0% |
+| **Android 端** | 0 MB（关悬浮）/ ~20 MB（开悬浮） | ~417 KB（安装包） | ~0% |
 
-## CLI Usage
+## 特性介绍
 
-```bash
-todoru login "todoru://https://your-host/todoru#<token>"
-todoru add "!! Ship todoru"
-todoru add "! Review PR"
-todoru list
-todoru --json list
-todoru done 1
-todoru uri
-todoru watch
-todoru update --check
-```
+- **极致轻量**：Rust + Slint 原生渲染桌面端、Rust + SQLite 服务端、纯原生 Kotlin 安卓端，无 Electron / WebView 负担。
+- **无干扰深色界面**：深色半透明卡片，无标题栏、无统计条、无多余按钮。
+- **贴边悬浮与多屏吸附**：自由拖拽与缩放，靠近屏幕边缘或双屏中缝时自动收起为 `todoru` 半圆悬浮耳标，鼠标划过即展开。
+- **顺手的高效交互**：
+  - `Alt + Space` 随时全局呼出快速记录，`Esc` 立即收起。
+  - 支持 `!` / `!!` 前缀标记高/紧急优先级，`Shift + Enter` 多行输入（折叠显示首行 `···`）。
+  - 单击任务原地编辑，勾选即刻归档并按完成日期分组查看。
+  - **单层子任务 & 固定展开**：任意待办行尾点 `+` 即可按需添加子待办，大任务显示 `完成数/总数` 进度，支持单击展开或点订书钉固定展开，父任务手动勾选归档。
+- **多端实时同步**：首次启动自动分配个人 Token，通过一行 `todoru://` 链接即可在电脑与手机间同步。
+- **安卓侧边悬浮与防误触**：
+  - 支持左右滑动任务归档，避免误触；
+  - 可选开启全局侧边悬浮耳标，支持上下左右自由拖动并自动吸附左右屏边。
+- **静默自动更新**：内置后台自动更新，支持自定义代理并在代理不可用时自动回退直连。
 
-## Documentation
+## 界面截图
 
-- [AGENTS.md](AGENTS.md) — Core project guardrails & AI context index
-- [docs/design.md](docs/design.md) — Product & UX specifications
-- [docs/architecture.md](docs/architecture.md) — Monorepo, SQLite schema, REST + SSE sync protocol
-- [docs/implementation.md](docs/implementation.md) — Platform implementation notes & regression checklist
-- [docs/release.md](docs/release.md) — Local build, CI/CD (`yymmdd-id`), Secrets, and Linux server deployment
+> 截图占位：可将实机截图放入 `docs/screenshots/` 目录并取消下方注释即可展示。
+
+<!--
+| 桌面端展开 | 桌面端贴边收起 |
+| :---: | :---: |
+| ![桌面端展开](docs/screenshots/desktop-expanded.png) | ![桌面端贴边收起](docs/screenshots/desktop-tucked.png) |
+
+| 安卓主界面 | 安卓桌面小组件 / 侧边悬浮 |
+| :---: | :---: |
+| ![安卓主界面](docs/screenshots/android-app.png) | ![安卓悬浮](docs/screenshots/android-widget.png) |
+-->
+
+## 下载使用
+
+前往 [GitHub Releases (Latest)](https://github.com/Majowaveon/todoru/releases/latest) 直接下载最新版本：
+
+- **Windows 安装版（推荐）**：`todoru-setup-windows-x86_64-<版本号>.exe`（免管理员权限安装，带开始菜单与卸载项，支持静默原地更新）
+- **Windows 绿色免安装版**：`todoru-portable-windows-x86_64-<版本号>.exe`（单文件即开即用，同样支持静默原地自更新）
+- **Android 客户端**：`todoru-android-<版本号>.apk`（支持原地覆盖升级与应用内更新）
+
+---
+
+> 架构说明、CLI 命令、自建服务端部署及开发规范请见 [AGENTS.md](AGENTS.md)。

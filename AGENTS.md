@@ -34,6 +34,29 @@ cargo build --release --bin todoru --bin todoru-desktop
 cargo build --release --bin todoru-server
 ```
 
+## CLI Usage (`todoru`)
+
+```bash
+todoru login "todoru://https://your-host/todoru#<token>"
+todoru add "!! Ship todoru"
+todoru add "! Review PR"
+todoru list
+todoru --json list
+todoru done 1
+todoru uri
+todoru watch
+todoru update --check
+```
+
+## Release Artifacts
+
+Published to [GitHub Releases](https://github.com/Majowaveon/todoru/releases/latest) with `checksums.txt` (SHA-256):
+- `todoru-setup-windows-x86_64-<ver>.exe` — Per-user NSIS installer (`%LOCALAPPDATA%\todoru`)
+- `todoru-portable-windows-x86_64-<ver>.exe` — Single-file portable desktop binary
+- `todoru-cli-windows-x86_64-<ver>.exe` — Single-file Windows CLI
+- `todoru-android-<ver>.apk` — Signed Android release APK
+- `todoru-server-linux-x86_64-<ver>` — Linux x86_64 self-hosted server binary
+
 ## Working Rules for Agents
 
 - Before modifying Windows windowing, Slint UI, or Android widgets, read [docs/implementation.md](docs/implementation.md) to avoid regressing solved DPI, font, focus, or multi-monitor bugs.
