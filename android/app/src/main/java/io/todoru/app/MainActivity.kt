@@ -21,7 +21,9 @@ import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
@@ -54,9 +56,13 @@ class MainActivity : Activity() {
 
     private lateinit var store: TodoruStore
     private lateinit var adapter: TodoAdapter
+    private lateinit var popupLayer: FrameLayout
+    private lateinit var tabController: TodoruUiHelper.TabStripController
+    private lateinit var dragController: TodoruUiHelper.TodoDragController
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var showCompleted = false
     private var expandedParentId: String? = null
+    private var activePageId: String = ""
     private val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
 
     private var pkgVer: String = "dev"
@@ -73,6 +79,10 @@ class MainActivity : Activity() {
         SyncWorker.ensurePeriodic(this)
 
         val listView = findViewById<ListView>(R.id.main_list)
+        val listFrame = findViewById<FrameLayout>(R.id.main_list_frame)
+        val tabsContainer = findViewById<LinearLayout>(R.id.main_tabs_container)
+        val addPageBtn = findViewById<TextView>(R.id.btn_main_add_page)
+        popupLayer = findViewById(R.id.main_popup_layer)
         val input = findViewById<EditText>(R.id.main_input)
         val settingsPanel = findViewById<View>(R.id.panel_settings)
         val uriInput = findViewById<EditText>(R.id.input_uri)
@@ -95,6 +105,111 @@ class MainActivity : Activity() {
 
         adapter = TodoAdapter()
         listView.adapter = adapter
+
+        activePageId = store.activePageId()
+        addPageBtn.background = TodoruUiHelper.roundedBg("#12FFFFFF", dp(6), "#22FFFFFF", dp(1).toInt())
+        addPageBtn.setOnClickListener {
+            TodoruUiHelper.showTextInputOverlay(
+                ctx = this,
+                popupLayer = popupLayer,
+                titleText = "新建分页",
+                hintText = "例如：工作",
+                confirmLabel = "创建"
+            ) { name ->
+                val created = store.createPageLocal(name)
+                if (created != null) {
+                    activePageId = created.id
+                    store.setActivePageId(activePageId)
+                    expandedParentId = null
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            }
+        }
+
+        tabController = TodoruUiHelper.TabStripController(
+            ctx = this,
+            tabContainer = tabsContainer,
+            onSelectPage = { pid ->
+                if (activePageId != pid) {
+                    activePageId = pid
+                    store.setActivePageId(pid)
+                    expandedParentId = null
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                }
+            },
+            onOpenTabMenu = { page ->
+                TodoruUiHelper.showTabMenuOverlay(
+                    ctx = this,
+                    popupLayer = popupLayer,
+                    page = page,
+                    onRename = {
+                        TodoruUiHelper.showTextInputOverlay(
+                            ctx = this,
+                            popupLayer = popupLayer,
+                            titleText = "重命名分页",
+                            hintText = "输入新名称",
+                            initialText = page.name,
+                            confirmLabel = "保存"
+                        ) { newName ->
+                            store.renamePageLocal(page.id, newName)
+                            render()
+                            FloatingEdgeService.notifyRefresh(this)
+                            triggerSync()
+                        }
+                    },
+                    onDelete = {
+                        val cnt = store.pageTodoCount(page.id)
+                        TodoruUiHelper.showDeletePageConfirmOverlay(
+                            ctx = this,
+                            popupLayer = popupLayer,
+                            page = page,
+                            todoCount = cnt
+                        ) { deleteTodos ->
+                            store.deletePageLocal(page.id, deleteTodos)
+                            if (activePageId == page.id) {
+                                activePageId = ""
+                                store.setActivePageId("")
+                            }
+                            render()
+                            FloatingEdgeService.notifyRefresh(this)
+                            triggerSync()
+                        }
+                    }
+                )
+            },
+            onReorderPage = { pageId, targetIdx ->
+                store.reorderPageLocal(pageId, targetIdx)
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
+            }
+        )
+
+        dragController = TodoruUiHelper.TodoDragController(
+            ctx = this,
+            listView = listView,
+            listFrame = listFrame,
+            tabController = tabController,
+            getRows = { adapter.currentDragRows() },
+            getActivePageId = { activePageId },
+            onMoveToPage = { todoId, targetPageId ->
+                if (store.moveTodoToPageLocal(todoId, targetPageId.takeIf { it.isNotEmpty() })) {
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            },
+            onReorder = { todoId, targetSlotIdx ->
+                if (store.reorderTodoLocal(todoId, activePageId, targetSlotIdx)) {
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            }
+        )
 
         store.loadConfig()?.let { cfg ->
             uriInput.setText(cfg.uri())
@@ -214,7 +329,7 @@ class MainActivity : Activity() {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 val text = input.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
-                    store.createLocal(text)
+                    store.createLocal(text, pageId = activePageId.takeIf { it.isNotEmpty() })
                     input.setText("")
                     render()
                     FloatingEdgeService.notifyRefresh(this)
@@ -245,6 +360,14 @@ class MainActivity : Activity() {
         }
         updateOverlayButton()
         render()
+    }
+
+    override fun onBackPressed() {
+        if (popupLayer.visibility == View.VISIBLE) {
+            TodoruUiHelper.dismissPopup(popupLayer)
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onDestroy() {
@@ -411,48 +534,70 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showRowMenu(item: TodoItem) {
-        val isTopActive = item.parentId == null && !item.done
-        val actions = if (isTopActive) {
-            arrayOf("添加子待办", "编辑标题", "完成并归档", "切换优先级", "删除")
-        } else {
-            arrayOf(if (item.done) "恢复为待办" else "完成并归档", "切换优先级", "删除")
-        }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setItems(actions) { _, which ->
-                if (isTopActive) {
-                    when (which) {
-                        0 -> {
-                            expandedParentId = item.id
-                            render()
-                            showAddSubDialog(item.id)
-                            return@setItems
-                        }
-                        1 -> {
-                            showEditDialog(item)
-                            return@setItems
-                        }
-                        2 -> store.toggleDoneLocal(item.id)
-                        3 -> store.cyclePriorityLocal(item.id)
-                        4 -> store.deleteLocal(item.id)
-                    }
-                } else {
-                    when (which) {
-                        0 -> store.toggleDoneLocal(item.id)
-                        1 -> store.cyclePriorityLocal(item.id)
-                        2 -> store.deleteLocal(item.id)
-                    }
+    private fun showUnifiedRowMenu(row: ListRow.Todo) {
+        val item = row.item
+        val targetParentId = if (row.isSub) (item.parentId ?: item.id) else item.id
+        TodoruUiHelper.showUnifiedTodoMenu(
+            ctx = this,
+            popupLayer = popupLayer,
+            item = item,
+            isSub = row.isSub,
+            subTotal = row.subTotal,
+            pinExpanded = row.pinExpanded,
+            pages = store.listPages(),
+            onSetPriority = { p ->
+                store.setPriorityLocal(item.id, p)
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
+            },
+            onToggleArchive = {
+                store.toggleDoneLocal(item.id)
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
+            },
+            onTogglePinExpand = {
+                val nowPinned = store.togglePinnedExpanded(item.id)
+                if (!nowPinned && expandedParentId == item.id) {
+                    expandedParentId = null
                 }
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+            },
+            onAddSub = {
+                expandedParentId = targetParentId
+                render()
+                showAddSubDialog(targetParentId)
+            },
+            onMoveToPage = { targetPid ->
+                if (store.moveTodoToPageLocal(item.id, targetPid.takeIf { it.isNotEmpty() })) {
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+            },
+            onDelete = {
+                store.deleteLocal(item.id)
                 render()
                 FloatingEdgeService.notifyRefresh(this)
                 triggerSync()
             }
-            .show()
+        )
     }
 
     private fun render() {
+        val pages = store.listPages()
+        activePageId = store.activePageId()
+        if (activePageId.isNotEmpty() && pages.none { it.id == activePageId }) {
+            activePageId = ""
+            store.setActivePageId("")
+        }
+        tabController.render(pages, activePageId)
+
         val all = store.listAllNonDeleted()
         val parentTitles = HashMap<String, String>()
+        val parentPages = HashMap<String, String>()
         val subCounts = HashMap<String, Pair<Int, Int>>()
         val activeChildren = HashMap<String, MutableList<TodoItem>>()
         val topActive = mutableListOf<TodoItem>()
@@ -461,10 +606,18 @@ class MainActivity : Activity() {
         for (t in all) {
             if (t.parentId == null) {
                 parentTitles[t.id] = t.title.substringBefore('\n').trim()
+                parentPages[t.id] = t.pageId.orEmpty()
             }
         }
         for (t in all) {
             val pid = t.parentId
+            val effectivePage = if (pid != null) {
+                parentPages[pid] ?: t.pageId.orEmpty()
+            } else {
+                t.pageId.orEmpty()
+            }
+            if (effectivePage != activePageId) continue
+
             if (pid != null) {
                 val prev = subCounts[pid] ?: (0 to 0)
                 subCounts[pid] = (prev.first + if (t.done) 1 else 0) to (prev.second + 1)
@@ -535,6 +688,19 @@ class MainActivity : Activity() {
         fun submit(next: List<ListRow>) {
             rows = next
             notifyDataSetChanged()
+        }
+
+        fun currentDragRows(): List<TodoruUiHelper.DragRowInfo?> = rows.map { r ->
+            when (r) {
+                is ListRow.Todo -> TodoruUiHelper.DragRowInfo(
+                    id = r.item.id,
+                    parentId = r.item.parentId,
+                    isSub = r.isSub,
+                    priority = r.item.priority,
+                    done = r.item.done
+                )
+                is ListRow.DateHeader -> null
+            }
         }
 
         override fun getCount(): Int = rows.size
@@ -652,16 +818,18 @@ class MainActivity : Activity() {
                         triggerSync()
                     }
 
-                    // Swipe left/right to archive; tap parent with children to expand/collapse; tap leaf to edit
+                    // Swipe left/right -> unified context menu; long-press drag -> priority-constrained reorder / drag-to-tab
+                    val dragInfo = TodoruUiHelper.DragRowInfo(
+                        id = item.id,
+                        parentId = item.parentId,
+                        isSub = row.isSub,
+                        priority = item.priority,
+                        done = item.done
+                    )
                     SwipeTodoTouchHelper.attach(
                         view = view,
-                        thresholdPx = dp(80),
-                        onSwipeCommit = {
-                            store.toggleDoneLocal(item.id)
-                            render()
-                            FloatingEdgeService.notifyRefresh(this@MainActivity)
-                            triggerSync()
-                        },
+                        thresholdPx = dp(52),
+                        onSwipeMenu = { showUnifiedRowMenu(row) },
                         onTap = {
                             if (!row.isSub && !item.done && row.subTotal > 0) {
                                 if (!row.pinExpanded) {
@@ -672,7 +840,26 @@ class MainActivity : Activity() {
                                 showEditDialog(item)
                             }
                         },
-                        onLongPress = { showRowMenu(item) }
+                        onLongPress = if (item.done) {
+                            { showUnifiedRowMenu(row) }
+                        } else {
+                            null
+                        },
+                        onDragStart = if (!item.done) {
+                            { dragController.start(dragInfo) }
+                        } else {
+                            null
+                        },
+                        onDragMove = if (!item.done) {
+                            { rx, ry -> dragController.move(rx, ry) }
+                        } else {
+                            null
+                        },
+                        onDragEnd = if (!item.done) {
+                            { _, _, cancelled -> dragController.end(cancelled) }
+                        } else {
+                            null
+                        }
                     )
                     return view
                 }

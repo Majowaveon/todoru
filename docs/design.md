@@ -26,8 +26,16 @@
   - **Blocks auto-tuck only when**: Pinned (`📌`), dragging/resizing, or the OS window is in the foreground **and** an input is actively focused (quick-add, inline todo edit, or token input) or draft text is non-empty.
   - Clicking any other OS window immediately commits active inline edits and releases focus so auto-tuck resumes.
 
-### Task Interactions
-- **Complete**: Click left circle `○` → **instant archive** (0 delay) into completed history grouped by local completion date (`MM-dd`), newest first.
+### Task Interactions & Pages
+- **Page Tab Bar (below top drag bar, `26px`)**:
+  - Built-in **「默认」** tab sits first (non-deletable), followed by custom pages and a `+` button; supports horizontal scrolling + mouse wheel scrolling and remembers the last active page across restarts.
+  - Drag custom tabs horizontally to reorder them; right-click a custom tab to **重命名** or **删除分页** (empty pages show `取消 / 确认删除`; non-empty pages show `确认并移回默认 / 确认并删除待办 / 取消`).
+  - Drag any **top-level** todo onto another tab to move it (along with its sub-todos) to that page while staying on the current page. Sub-todos cannot cross pages independently.
+- **Priority-Constrained Drag Reordering**:
+  - Left-drag any active todo (`> 6px`) to manually reorder via midpoint `sort_order`. Top-level todos reorder strictly within their `(page, priority)` tier (treating parent+children as atomic blocks); sub-todos reorder strictly within their `(parent, priority)` tier.
+- **Unified Right-Click Context Menu**:
+  - Right-clicking any active todo row opens a dark translucent menu with: ① **优先级** (`紧急 / 重要 / 普通` one-click pills), ② **归档**, ③ **固定展开 / 取消固定展开** (parents with sub-todos only), ④ **增加子待办**, ⑤ **移动到分页 ▸** (top-level todos when custom pages exist), ⑥ **删除**. Left-clicking the 4px priority bar remains as a quick-cycle shortcut.
+- **Complete**: Click left circle `○` → **instant archive** (0 delay) into completed history grouped by local completion date (`MM-dd`), newest first (filtered per active page).
 - **Delete**: Hover row → click right-aligned trash-can icon.
 - **Multiline Todos**:
   - Both quick-add and inline edit support `Shift + Enter` for newline and `Enter` to submit.
@@ -58,8 +66,13 @@
 ## 3. Android UX (`android/`)
 
 - **Zero-Config Onboarding**: Automatically bootstraps a personal token from the built-in server URL on first launch; Settings supports Export Token, Import Token (with clear/merge option), Silent Auto-Update toggle, and Update Proxy (`127.0.0.1:7890` → direct fallback).
-- **Anti-Mistap Interactions**:
-  - **Main App & Floating Overlay**: **Swipe left or right** on a task row to archive/unarchive (or tap the left checkbox circle intentionally). Tapping task text in the app opens a clean multiline edit dialog (or expands/collapses sub-todos for parents); long-pressing opens an action menu (Add Sub-Todo / Edit Title / Archive / Cycle Priority / Delete).
+- **Unified Interactions (Main App & Floating Edge Overlay)**:
+  - **Page Tab Strip**: Horizontally scrollable `[默认] [自定义页...] [+]` bar below the top strip, persisting active page. Long-press a custom tab and release to rename/delete (2-option confirm when empty, 3-option confirm when non-empty), or long-press and drag horizontally to reorder tabs.
+  - **Tap Left Circle `○`**: Direct archive/unarchive (retained for quick intentional check-off).
+  - **Tap Left Priority Bar**: Quick-cycle priority (retained).
+  - **Swipe Left or Right**: Opens the **Unified Dark Context Menu** (matching PC: ① Priority pills `紧急 / 重要 / 普通`, ② Archive/Restore, ③ Pin Expand, ④ Add Sub-Todo, ⑤ Move to Page, ⑥ Delete) — eliminates accidental swipe-to-archive while freeing long-press for drag!
+  - **Long-Press + Drag**: Reorder within the same priority tier (and same parent for sub-todos), or drag a top-level todo upward onto a tab chip to move it (and its sub-todos) to that page.
+  - **Tap Text**: Parent with sub-todos expands/collapses; leaf opens edit dialog.
 - **Global Floating Edge Overlay (`FloatingEdgeService`)**:
   - Toggleable in Settings (**「侧边悬浮：开/关」**, off by default).
   - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark D-shaped pull-tab with vertical `t o d o r u` lettering over any app.

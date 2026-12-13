@@ -17,6 +17,16 @@ data class TodoItem(
     val updatedAt: Long,
     val completedAt: Long? = null,
     val parentId: String? = null,
+    val pageId: String? = null,
+    val deleted: Boolean = false
+)
+
+data class PageItem(
+    val id: String,
+    val name: String,
+    val sortOrder: Double,
+    val createdAt: Long,
+    val updatedAt: Long,
     val deleted: Boolean = false
 )
 
@@ -34,11 +44,23 @@ data class ConnectionConfig(
     fun uri(): String = "todoru://${serverUrl.trimEnd('/')}#$token"
 }
 
-class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 3) {
+class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", null, 4) {
 
     private val prefs = context.applicationContext.getSharedPreferences("todoru_prefs", Context.MODE_PRIVATE)
 
     override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pages (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order REAL NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS todos (
@@ -51,6 +73,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 updated_at INTEGER NOT NULL,
                 completed_at INTEGER,
                 parent_id TEXT,
+                page_id TEXT,
                 deleted INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -76,6 +99,27 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         if (oldVersion < 3) {
             try {
                 db.execSQL("ALTER TABLE todos ADD COLUMN parent_id TEXT")
+            } catch (_: Exception) {
+            }
+        }
+        if (oldVersion < 4) {
+            try {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS pages (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        sort_order REAL NOT NULL DEFAULT 0,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        deleted INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            } catch (_: Exception) {
+            }
+            try {
+                db.execSQL("ALTER TABLE todos ADD COLUMN page_id TEXT")
             } catch (_: Exception) {
             }
         }
@@ -115,12 +159,18 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
      * preventing previously fetched rows from staying stuck with NULL parent_id.
      */
     fun ensureSchemaSyncVersion() {
-        if (prefs.getInt("schema_sync_ver", 0) < 3) {
+        if (prefs.getInt("schema_sync_ver", 0) < 4) {
             prefs.edit()
                 .remove("last_sync_ms")
-                .putInt("schema_sync_ver", 3)
+                .putInt("schema_sync_ver", 4)
                 .apply()
         }
+    }
+
+    fun activePageId(): String = prefs.getString("active_page_id", "")?.trim().orEmpty()
+
+    fun setActivePageId(pageId: String) {
+        prefs.edit().putString("active_page_id", pageId.trim()).apply()
     }
 
     fun isSynced(): Boolean = prefs.getBoolean("synced", false)
@@ -190,20 +240,38 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun clearTodos() {
         writableDatabase.execSQL("DELETE FROM todos")
+        writableDatabase.execSQL("DELETE FROM pages")
         writableDatabase.execSQL("DELETE FROM outbox")
-        prefs.edit().remove("last_sync_ms").remove("pinned_expanded_ids").apply()
+        prefs.edit().remove("last_sync_ms").remove("pinned_expanded_ids").remove("active_page_id").apply()
     }
 
     fun requeueLocalForMerge() {
+        val existingPages = listPages()
         val existing = queryTodos("deleted = 0")
         clearTodos()
         val now = System.currentTimeMillis()
+        val pageIdMap = existingPages.associate { it.id to UUID.randomUUID().toString() }
+        for (oldP in existingPages) {
+            val freshPid = pageIdMap[oldP.id] ?: UUID.randomUUID().toString()
+            val page = oldP.copy(id = freshPid, updatedAt = now)
+            upsertPage(page)
+            pushOutbox(
+                "page_create",
+                JSONObject().apply {
+                    put("id", page.id)
+                    put("name", page.name)
+                    put("sort_order", page.sortOrder)
+                    put("updated_at", page.updatedAt)
+                }
+            )
+        }
         val idMap = existing.associate { it.id to UUID.randomUUID().toString() }
         val ordered = existing.filter { it.parentId == null } + existing.filter { it.parentId != null }
         for (old in ordered) {
             val freshId = idMap[old.id] ?: UUID.randomUUID().toString()
             val freshParent = old.parentId?.let { idMap[it] }
-            val item = old.copy(id = freshId, parentId = freshParent, updatedAt = now)
+            val freshPage = old.pageId?.let { pageIdMap[it] }
+            val item = old.copy(id = freshId, parentId = freshParent, pageId = freshPage, updatedAt = now)
             upsertTodo(item)
             pushOutbox(
                 "create",
@@ -213,6 +281,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                     put("priority", item.priority)
                     put("sort_order", item.sortOrder)
                     if (item.parentId != null) put("parent_id", item.parentId)
+                    if (item.pageId != null) put("page_id", item.pageId)
                     put("updated_at", item.updatedAt)
                 }
             )
@@ -230,6 +299,193 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         }
     }
 
+    // ==================== PAGES CRUD & ORDERING ====================
+
+    fun listPages(): List<PageItem> {
+        val out = mutableListOf<PageItem>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, sort_order, created_at, updated_at, deleted FROM pages WHERE deleted = 0 ORDER BY sort_order ASC, created_at ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    PageItem(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        sortOrder = c.getDouble(2),
+                        createdAt = c.getLong(3),
+                        updatedAt = c.getLong(4),
+                        deleted = c.getInt(5) != 0
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun getPage(id: String): PageItem? {
+        readableDatabase.rawQuery(
+            "SELECT id, name, sort_order, created_at, updated_at, deleted FROM pages WHERE id = ?",
+            arrayOf(id)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return PageItem(
+                id = c.getString(0),
+                name = c.getString(1),
+                sortOrder = c.getDouble(2),
+                createdAt = c.getLong(3),
+                updatedAt = c.getLong(4),
+                deleted = c.getInt(5) != 0
+            )
+        }
+    }
+
+    fun upsertPage(page: PageItem) {
+        val existing = getPage(page.id)
+        if (existing != null && page.updatedAt < existing.updatedAt) return
+        val cv = ContentValues().apply {
+            put("id", page.id)
+            put("name", page.name)
+            put("sort_order", page.sortOrder)
+            put("created_at", page.createdAt)
+            put("updated_at", page.updatedAt)
+            put("deleted", if (page.deleted) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("pages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun createPageLocal(rawName: String): PageItem? {
+        val name = rawName.trim().take(20)
+        if (name.isEmpty() || name == "默认") return null
+        listPages().firstOrNull { it.name == name }?.let { return it }
+        val now = System.currentTimeMillis()
+        val sort = nextPageSortOrder()
+        val page = PageItem(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            sortOrder = sort,
+            createdAt = now,
+            updatedAt = now,
+            deleted = false
+        )
+        upsertPage(page)
+        pushOutbox(
+            "page_create",
+            JSONObject().apply {
+                put("id", page.id)
+                put("name", page.name)
+                put("sort_order", page.sortOrder)
+                put("updated_at", page.updatedAt)
+            }
+        )
+        return page
+    }
+
+    fun renamePageLocal(id: String, rawName: String): PageItem? {
+        val cur = getPage(id) ?: return null
+        val name = rawName.trim().take(20)
+        if (name.isEmpty() || name == "默认" || name == cur.name) return cur
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val updated = cur.copy(name = name, updatedAt = now)
+        upsertPage(updated)
+        pushOutbox(
+            "page_update",
+            JSONObject().apply {
+                put("id", updated.id)
+                put("name", updated.name)
+                put("updated_at", updated.updatedAt)
+            }
+        )
+        return updated
+    }
+
+    fun pageTodoCount(pageId: String): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM todos WHERE deleted = 0 AND page_id = ?",
+            arrayOf(pageId)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun deletePageLocal(id: String, deleteTodos: Boolean) {
+        val cur = getPage(id) ?: return
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        upsertPage(cur.copy(deleted = true, updatedAt = now))
+        if (deleteTodos) {
+            writableDatabase.execSQL(
+                """
+                UPDATE todos SET deleted = 1, updated_at = MAX(updated_at + 1, ?)
+                WHERE deleted = 0 AND (page_id = ? OR parent_id IN (SELECT id FROM todos WHERE page_id = ?))
+                """.trimIndent(),
+                arrayOf(now, id, id)
+            )
+        } else {
+            writableDatabase.execSQL(
+                """
+                UPDATE todos SET page_id = NULL, updated_at = MAX(updated_at + 1, ?)
+                WHERE deleted = 0 AND (page_id = ? OR parent_id IN (SELECT id FROM todos WHERE page_id = ?))
+                """.trimIndent(),
+                arrayOf(now, id, id)
+            )
+        }
+        if (activePageId() == id) {
+            setActivePageId("")
+        }
+        pushOutbox(
+            "page_delete",
+            JSONObject().apply {
+                put("id", id)
+                put("delete_todos", deleteTodos)
+            }
+        )
+    }
+
+    fun reorderPageLocal(pageId: String, targetIdx: Int) {
+        val dragged = getPage(pageId) ?: return
+        val others = listPages().filter { it.id != pageId }
+        val otherOrders = others.map { it.sortOrder }
+        val now = System.currentTimeMillis()
+        val computed = computeInsertSortOrder(otherOrders, targetIdx)
+        if (computed != null) {
+            val updated = dragged.copy(sortOrder = computed, updatedAt = maxOf(now, dragged.updatedAt + 1))
+            upsertPage(updated)
+            pushOutbox(
+                "page_update",
+                JSONObject().apply {
+                    put("id", updated.id)
+                    put("sort_order", updated.sortOrder)
+                    put("updated_at", updated.updatedAt)
+                }
+            )
+        } else {
+            val reordered = others.toMutableList()
+            reordered.add(targetIdx.coerceIn(0, reordered.size), dragged)
+            reordered.forEachIndexed { idx, pg ->
+                val ns = (idx + 1) * 1000.0
+                val updated = pg.copy(sortOrder = ns, updatedAt = maxOf(now, pg.updatedAt + 1))
+                upsertPage(updated)
+                pushOutbox(
+                    "page_update",
+                    JSONObject().apply {
+                        put("id", updated.id)
+                        put("sort_order", updated.sortOrder)
+                        put("updated_at", updated.updatedAt)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun nextPageSortOrder(): Double {
+        readableDatabase.rawQuery("SELECT MAX(sort_order) FROM pages WHERE deleted = 0", null).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                return c.getDouble(0) + 1000.0
+            }
+        }
+        return 1000.0
+    }
+
     fun listAllNonDeleted(): List<TodoItem> = queryTodos("deleted = 0")
 
     fun listActive(): List<TodoItem> = queryTodos("deleted = 0 AND done = 0")
@@ -241,7 +497,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         val out = mutableListOf<TodoItem>()
         readableDatabase.rawQuery(
             """
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted
             FROM todos
             WHERE $where
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -260,7 +516,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                         updatedAt = c.getLong(6),
                         completedAt = if (c.isNull(7)) null else c.getLong(7),
                         parentId = if (c.isNull(8)) null else c.getString(8)?.takeIf { it.isNotBlank() },
-                        deleted = c.getInt(9) != 0
+                        pageId = if (c.isNull(9)) null else c.getString(9)?.takeIf { it.isNotBlank() },
+                        deleted = c.getInt(10) != 0
                     )
                 )
             }
@@ -270,7 +527,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun getTodo(id: String): TodoItem? {
         readableDatabase.rawQuery(
-            "SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted FROM todos WHERE id = ?",
+            "SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted FROM todos WHERE id = ?",
             arrayOf(id)
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -284,7 +541,8 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 updatedAt = c.getLong(6),
                 completedAt = if (c.isNull(7)) null else c.getLong(7),
                 parentId = if (c.isNull(8)) null else c.getString(8)?.takeIf { it.isNotBlank() },
-                deleted = c.getInt(9) != 0
+                pageId = if (c.isNull(9)) null else c.getString(9)?.takeIf { it.isNotBlank() },
+                deleted = c.getInt(10) != 0
             )
         }
     }
@@ -302,15 +560,21 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             put("updated_at", item.updatedAt)
             if (item.completedAt != null) put("completed_at", item.completedAt) else putNull("completed_at")
             if (!item.parentId.isNullOrBlank()) put("parent_id", item.parentId) else putNull("parent_id")
+            if (!item.pageId.isNullOrBlank()) put("page_id", item.pageId) else putNull("page_id")
             put("deleted", if (item.deleted) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("todos", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun createLocal(rawInput: String, parentId: String? = null): TodoItem? {
+    fun createLocal(rawInput: String, parentId: String? = null, pageId: String? = null): TodoItem? {
         val (prio, title) = parsePriorityPrefix(rawInput)
         if (title.isEmpty()) return null
         val cleanParent = parentId?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedPage = if (cleanParent != null) {
+            getTodo(cleanParent)?.pageId
+        } else {
+            pageId?.trim()?.takeIf { it.isNotEmpty() }
+        }
         val now = System.currentTimeMillis()
         val sort = nextSortOrder()
         val item = TodoItem(
@@ -323,6 +587,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             updatedAt = now,
             completedAt = null,
             parentId = cleanParent,
+            pageId = resolvedPage,
             deleted = false
         )
         upsertTodo(item)
@@ -334,6 +599,7 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
                 put("priority", item.priority)
                 put("sort_order", item.sortOrder)
                 if (item.parentId != null) put("parent_id", item.parentId)
+                if (item.pageId != null) put("page_id", item.pageId)
                 put("updated_at", item.updatedAt)
             }
         )
@@ -362,8 +628,15 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
 
     fun cyclePriorityLocal(id: String): TodoItem? {
         val cur = getTodo(id) ?: return null
+        return setPriorityLocal(id, (cur.priority + 1) % 3)
+    }
+
+    fun setPriorityLocal(id: String, priority: Int): TodoItem? {
+        val cur = getTodo(id) ?: return null
+        val nextP = priority.coerceIn(0, 2)
+        if (cur.priority == nextP) return cur
         val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
-        val updated = cur.copy(priority = (cur.priority + 1) % 3, updatedAt = now)
+        val updated = cur.copy(priority = nextP, updatedAt = now)
         upsertTodo(updated)
         pushOutbox(
             "update",
@@ -374,6 +647,97 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             }
         )
         return updated
+    }
+
+    fun moveTodoToPageLocal(id: String, targetPageId: String?): Boolean {
+        val cur = getTodo(id) ?: return false
+        if (cur.parentId != null) return false
+        val nextPage = targetPageId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cur.pageId == nextPage) return false
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val updated = cur.copy(pageId = nextPage, updatedAt = now)
+        upsertTodo(updated)
+        if (nextPage != null) {
+            writableDatabase.execSQL(
+                "UPDATE todos SET page_id = ?, updated_at = MAX(updated_at + 1, ?) WHERE parent_id = ? AND deleted = 0",
+                arrayOf(nextPage, now, id)
+            )
+        } else {
+            writableDatabase.execSQL(
+                "UPDATE todos SET page_id = NULL, updated_at = MAX(updated_at + 1, ?) WHERE parent_id = ? AND deleted = 0",
+                arrayOf(now, id)
+            )
+        }
+        pushOutbox(
+            "update",
+            JSONObject().apply {
+                put("id", updated.id)
+                put("page_id", nextPage ?: JSONObject.NULL)
+                put("updated_at", updated.updatedAt)
+            }
+        )
+        return true
+    }
+
+    fun reorderTodoLocal(todoId: String, activePageId: String, targetIdx: Int): Boolean {
+        val dragged = getTodo(todoId) ?: return false
+        val all = listActive()
+        val others = if (dragged.parentId == null) {
+            all.filter {
+                it.parentId == null &&
+                    (it.pageId ?: "") == activePageId &&
+                    it.priority == dragged.priority &&
+                    it.id != dragged.id
+            }
+        } else {
+            all.filter {
+                it.parentId == dragged.parentId &&
+                    it.priority == dragged.priority &&
+                    it.id != dragged.id
+            }
+        }
+        if (others.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val computed = computeInsertSortOrder(others.map { it.sortOrder }, targetIdx)
+        if (computed != null) {
+            val updated = dragged.copy(sortOrder = computed, updatedAt = maxOf(now, dragged.updatedAt + 1))
+            upsertTodo(updated)
+            pushOutbox(
+                "update",
+                JSONObject().apply {
+                    put("id", updated.id)
+                    put("sort_order", updated.sortOrder)
+                    put("updated_at", updated.updatedAt)
+                }
+            )
+        } else {
+            val reordered = others.toMutableList()
+            reordered.add(targetIdx.coerceIn(0, reordered.size), dragged)
+            reordered.forEachIndexed { idx, it ->
+                val ns = (idx + 1) * 1000.0
+                val updated = it.copy(sortOrder = ns, updatedAt = maxOf(now, it.updatedAt + 1))
+                upsertTodo(updated)
+                pushOutbox(
+                    "update",
+                    JSONObject().apply {
+                        put("id", updated.id)
+                        put("sort_order", updated.sortOrder)
+                        put("updated_at", updated.updatedAt)
+                    }
+                )
+            }
+        }
+        return true
+    }
+
+    private fun computeInsertSortOrder(others: List<Double>, targetIdx: Int): Double? {
+        val idx = targetIdx.coerceIn(0, others.size)
+        if (others.isEmpty()) return 1000.0
+        if (idx == 0) return others[0] - 1000.0
+        if (idx == others.size) return others.last() + 1000.0
+        val lo = others[idx - 1]
+        val hi = others[idx]
+        return if (hi > lo && (hi - lo) > 1e-6) (lo + hi) * 0.5 else null
     }
 
     fun updateTitleLocal(id: String, rawTitle: String): TodoItem? {

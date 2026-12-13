@@ -27,8 +27,42 @@ pub struct TodoItem {
     pub completed_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
     #[serde(default)]
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PageItem {
+    pub id: String,
+    pub name: String,
+    pub sort_order: f64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePageRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub sort_order: Option<f64>,
+    #[serde(default)]
+    pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdatePageRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +76,8 @@ pub struct CreateTodoRequest {
     pub sort_order: Option<f64>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<String>,
     #[serde(default)]
     pub updated_at: Option<i64>,
 }
@@ -61,12 +97,16 @@ pub struct UpdateTodoRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncResponse {
     pub items: Vec<TodoItem>,
+    #[serde(default)]
+    pub pages: Vec<PageItem>,
     pub server_time: i64,
 }
 
@@ -95,6 +135,8 @@ pub struct BootstrapResponse {
 pub enum SseEvent {
     Upsert { item: TodoItem },
     Delete { id: String, updated_at: i64 },
+    PageUpsert { page: PageItem },
+    PageDelete { id: String, updated_at: i64 },
 }
 
 #[derive(Debug, Error)]
@@ -209,6 +251,31 @@ pub fn new_id() -> String {
 
 pub fn clamp_priority(p: u8) -> u8 {
     p.min(PRIORITY_URGENT)
+}
+
+/// Computes the new `sort_order` when inserting a dragged item at `target_idx` (`0..=others.len()`)
+/// among `others` (already ordered ascending by `sort_order`).
+/// Returns `Ok(new_sort)` for a single-row midpoint update, or `Err(full_orders)` (len = `others.len() + 1`)
+/// when neighbors have collapsed/tied and the bucket needs spacing re-normalization (`1000.0, 2000.0, ...`).
+pub fn compute_insert_sort_order(others: &[f64], target_idx: usize) -> Result<f64, Vec<f64>> {
+    let idx = target_idx.min(others.len());
+    if others.is_empty() {
+        return Ok(1000.0);
+    }
+    if idx == 0 {
+        return Ok(others[0] - 1000.0);
+    }
+    if idx == others.len() {
+        return Ok(others[others.len() - 1] + 1000.0);
+    }
+    let lo = others[idx - 1];
+    let hi = others[idx];
+    if hi > lo && (hi - lo) > 1e-6 {
+        Ok((lo + hi) * 0.5)
+    } else {
+        let total = others.len() + 1;
+        Err((0..total).map(|i| (i as f64 + 1.0) * 1000.0).collect())
+    }
 }
 
 /// Parses optional leading `!` (high) or `!!` (urgent) prefixes from quick input.
@@ -345,6 +412,18 @@ mod tests {
         assert_eq!(
             parse_priority_prefix("read paper"),
             (PRIORITY_NORMAL, "read paper".to_string())
+        );
+    }
+
+    #[test]
+    fn computes_insert_sort_order_with_renormalization_fallback() {
+        assert_eq!(compute_insert_sort_order(&[], 0), Ok(1000.0));
+        assert_eq!(compute_insert_sort_order(&[1000.0, 2000.0], 0), Ok(0.0));
+        assert_eq!(compute_insert_sort_order(&[1000.0, 2000.0], 1), Ok(1500.0));
+        assert_eq!(compute_insert_sort_order(&[1000.0, 2000.0], 2), Ok(3000.0));
+        assert_eq!(
+            compute_insert_sort_order(&[1000.0, 1000.0], 1),
+            Err(vec![1000.0, 2000.0, 3000.0])
         );
     }
 }

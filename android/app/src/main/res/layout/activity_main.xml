@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#FF101216"
-    android:fitsSystemWindows="true"
+    android:fitsSystemWindows="true">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
     android:orientation="vertical"
     android:padding="14dp">
 
@@ -228,15 +232,63 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Scrollable list -->
-    <ListView
-        android:id="@+id/main_list"
+    <!-- Page tab strip (below top bar) -->
+    <LinearLayout
+        android:id="@+id/main_tab_bar"
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <HorizontalScrollView
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/main_tabs_container"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/btn_main_add_page"
+            android:layout_width="30dp"
+            android:layout_height="26dp"
+            android:layout_marginStart="6dp"
+            android:background="#12FFFFFF"
+            android:gravity="center"
+            android:text="+"
+            android:textColor="#CCA8B1C0"
+            android:textSize="16sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginBottom="4dp"
+        android:background="#14FFFFFF" />
+
+    <!-- Scrollable list wrapped in FrameLayout for drag insertion indicator -->
+    <FrameLayout
+        android:id="@+id/main_list_frame"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:divider="@android:color/transparent"
-        android:dividerHeight="2dp"
-        android:scrollbars="none" />
+        android:layout_weight="1">
+
+        <ListView
+            android:id="@+id/main_list"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="2dp"
+            android:scrollbars="none" />
+    </FrameLayout>
 
     <!-- Downward chevron completed toggle ABOVE input box -->
     <TextView
@@ -286,3 +338,11 @@
     </LinearLayout>
 
 </LinearLayout>
+
+<FrameLayout
+    android:id="@+id/main_popup_layer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:visibility="gone" />
+
+</FrameLayout>

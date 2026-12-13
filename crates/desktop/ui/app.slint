@@ -1,3 +1,11 @@
+export struct UiPage {
+    id: string,
+    name: string,
+    is-default: bool,
+    tab-x: length,
+    tab-width: length,
+}
+
 export struct UiTodo {
     id: string,
     parent-id: string,
@@ -51,11 +59,57 @@ export component AppWindow inherits Window {
     in-out property <string> update-proxy: "127.0.0.1:7890";
     in-out property <string> update-status: "检查更新";
     in-out property <bool> update-available: false;
+    in-out property <[UiPage]> pages: [];
+    in-out property <string> active-page-id: "";
+    in-out property <length> tab-strip-width: 60px;
+    in-out property <length> tab-viewport-x: 0px;
+    in-out property <length> list-viewport-y: 0px;
+    in-out property <bool> adding-page: false;
+    in-out property <string> new-page-name: "";
+    in-out property <string> renaming-page-id: "";
+    in-out property <string> rename-page-text: "";
+
+    // Drag-to-reorder & drag-to-tab visual state
+    in-out property <string> dragging-todo-id: "";
+    in-out property <string> drag-ghost-text: "";
+    in-out property <length> drag-ghost-y: -100px;
+    in-out property <length> drag-insert-y: -100px;
+    in-out property <string> drag-hover-tab-id: "";
+    in-out property <string> dragging-tab-id: "";
+    in-out property <length> tab-drop-x: -100px;
+
+    // Unified Todo Right-Click Context Menu
+    in-out property <bool> todo-menu-open: false;
+    in-out property <string> todo-menu-id: "";
+    in-out property <string> todo-menu-parent-id: "";
+    in-out property <length> todo-menu-x: 16px;
+    in-out property <length> todo-menu-y: 64px;
+    in-out property <int> todo-menu-priority: 0;
+    in-out property <bool> todo-menu-is-sub: false;
+    in-out property <bool> todo-menu-has-subs: false;
+    in-out property <bool> todo-menu-pin-expanded: false;
+    in-out property <bool> todo-menu-move-open: false;
+    in-out property <[UiPage]> todo-menu-move-targets: [];
+
+    // Custom Tab Right-Click Context Menu
+    in-out property <bool> tab-menu-open: false;
+    in-out property <string> tab-menu-id: "";
+    in-out property <length> tab-menu-x: 16px;
+    in-out property <length> tab-menu-y: 54px;
+
+    // Delete Page Confirmation Dialog
+    in-out property <bool> delete-page-confirm-open: false;
+    in-out property <string> delete-page-id: "";
+    in-out property <string> delete-page-name: "";
+    in-out property <int> delete-page-todo-count: 0;
+
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
-    // True whenever any text input (quick-add, on-demand sub-add, inline todo edit, or settings inputs) has internal focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "");
+    // True whenever any text input has internal focus
+    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "") || root.adding-page || (root.renaming-page-id != "");
+    // True whenever any floating menu or confirmation overlay is visible (blocks auto-tuck)
+    out property <bool> any-popup-open: root.todo-menu-open || root.tab-menu-open || root.delete-page-confirm-open || root.adding-page || (root.renaming-page-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -73,6 +127,8 @@ export component AppWindow inherits Window {
     callback complete-item(string);
     callback restore-item(string);
     callback cycle-priority(string);
+    callback set-priority(string, int);
+    callback move-todo-to-page(string, string);
     callback delete-item(string);
     callback start-edit(string, string);
     callback editing-text-changed(string);
@@ -93,6 +149,35 @@ export component AppWindow inherits Window {
     callback resize-end();
     callback request-tuck();
 
+    // Pages / Tabs callbacks
+    callback select-page(string);
+    callback start-add-page();
+    callback commit-add-page(string);
+    callback cancel-add-page();
+    callback start-rename-page(string);
+    callback commit-rename-page(string, string);
+    callback cancel-rename-page();
+    callback request-delete-page(string);
+    callback confirm-delete-page(string, bool);
+    callback cancel-delete-page();
+    callback open-tab-menu(string);
+    callback close-popups();
+
+    // Todo right-click menu & drag callbacks
+    callback open-todo-menu(string);
+    callback todo-drag-down(string);
+    callback todo-drag-move();
+    callback todo-drag-up();
+    callback tab-drag-down(string);
+    callback tab-drag-move();
+    callback tab-drag-up();
+
+    function scroll-tabs(view-w: length, dx: length, dy: length) {
+        let delta = dx != 0px ? dx : dy;
+        let min-x = min(0px, view-w - root.tab-strip-width);
+        root.tab-viewport-x = max(min-x, min(0px, root.tab-viewport-x + delta));
+    }
+
     no-frame: true;
     always-on-top: true;
     background: transparent;
@@ -105,7 +190,19 @@ export component AppWindow inherits Window {
 
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
-                if (root.editing-id != "") {
+                if (root.delete-page-confirm-open) {
+                    root.cancel-delete-page();
+                    return accept;
+                } else if (root.todo-menu-open || root.tab-menu-open) {
+                    root.close-popups();
+                    return accept;
+                } else if (root.adding-page) {
+                    root.cancel-add-page();
+                    return accept;
+                } else if (root.renaming-page-id != "") {
+                    root.cancel-rename-page();
+                    return accept;
+                } else if (root.editing-id != "") {
                     root.cancel-edit();
                     return accept;
                 } else if (root.adding-sub-parent-id != "") {
@@ -667,9 +764,287 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // ==================== PAGE TAB BAR (below top drag bar, 26px) ====================
+                if !root.settings-open: Rectangle {
+                    height: 26px;
+                    background: transparent;
+
+                    // Inline add-page or rename-page input mode
+                    if root.adding-page || root.renaming-page-id != "": FocusScope {
+                        width: 100%;
+                        height: 100%;
+
+                        capture-key-pressed(ev) => {
+                            if (ev.text == Key.Return) {
+                                if (root.adding-page) {
+                                    root.commit-add-page(root.new-page-name);
+                                } else {
+                                    root.commit-rename-page(root.renaming-page-id, root.rename-page-text);
+                                }
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 2px;
+                            padding-right: 2px;
+                            spacing: 4px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 22px;
+                                y: 2px;
+                                border-radius: 5px;
+                                background: #FFFFFF14;
+                                border-width: 1px;
+                                border-color: #3FB95088;
+
+                                if root.adding-page: new-page-input := TextInput {
+                                    x: 6px;
+                                    y: 2px;
+                                    width: parent.width - 12px;
+                                    height: 18px;
+                                    font-size: 11.5px;
+                                    color: #FFFFFF;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    text <=> root.new-page-name;
+                                    init => { self.focus(); }
+                                }
+
+                                if !root.adding-page && root.renaming-page-id != "": rename-page-input := TextInput {
+                                    x: 6px;
+                                    y: 2px;
+                                    width: parent.width - 12px;
+                                    height: 18px;
+                                    font-size: 11.5px;
+                                    color: #FFFFFF;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    text <=> root.rename-page-text;
+                                    init => { self.focus(); }
+                                }
+                            }
+
+                            page-ok-btn := TouchArea {
+                                width: 22px;
+                                height: 22px;
+                                y: 2px;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (root.adding-page) {
+                                        root.commit-add-page(root.new-page-name);
+                                    } else {
+                                        root.commit-rename-page(root.renaming-page-id, root.rename-page-text);
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: page-ok-btn.has-hover ? #3FB95055 : #3FB95033;
+
+                                    Path {
+                                        x: 5px;
+                                        y: 5px;
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 12;
+                                        viewbox-height: 12;
+                                        stroke: #E6E8EC;
+                                        stroke-width: 1.8px;
+                                        commands: "M 2 6.2 L 4.8 9 L 10 3";
+                                    }
+                                }
+                            }
+
+                            page-cancel-btn := TouchArea {
+                                width: 22px;
+                                height: 22px;
+                                y: 2px;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (root.adding-page) {
+                                        root.cancel-add-page();
+                                    } else {
+                                        root.cancel-rename-page();
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: page-cancel-btn.has-hover ? #FFFFFF22 : #FFFFFF10;
+
+                                    Path {
+                                        x: 6px;
+                                        y: 6px;
+                                        width: 10px;
+                                        height: 10px;
+                                        viewbox-width: 10;
+                                        viewbox-height: 10;
+                                        stroke: #9AA3B2;
+                                        stroke-width: 1.5px;
+                                        commands: "M 2 2 L 8 8 M 8 2 L 2 8";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Normal scrollable tab strip + prominent '+' button
+                    if !root.adding-page && root.renaming-page-id == "": HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        spacing: 4px;
+
+                        tab-flick := Flickable {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            content-width: max(self.width, root.tab-strip-width);
+                            content-height: 26px;
+                            content-x <=> root.tab-viewport-x;
+                            interactive: false;
+
+                            TouchArea {
+                                width: max(tab-flick.width, root.tab-strip-width);
+                                height: 26px;
+                                scroll-event(ev) => {
+                                    root.scroll-tabs(tab-flick.width, ev.delta-x, ev.delta-y);
+                                    accept
+                                }
+                                moved => { root.panel-pointer-moved(); }
+                            }
+
+                            for pg in root.pages: tab-chip := Rectangle {
+                                property <bool> is-active: root.active-page-id == pg.id;
+                                property <bool> is-drop-target: root.drag-hover-tab-id != ""
+                                    && ((pg.is-default && root.drag-hover-tab-id == "__default__")
+                                        || (!pg.is-default && root.drag-hover-tab-id == pg.id));
+                                x: pg.tab-x;
+                                y: 2px;
+                                width: pg.tab-width;
+                                height: 22px;
+                                border-radius: 5px;
+                                background: is-drop-target ? #3FB95044
+                                    : (is-active ? #FFFFFF1D
+                                        : (tab-touch.has-hover ? #FFFFFF10 : transparent));
+                                border-width: is-drop-target ? 1.2px : (is-active ? 1px : 0px);
+                                border-color: is-drop-target ? #3FB950CC : #FFFFFF20;
+                                opacity: (!pg.is-default && root.dragging-tab-id == pg.id) ? 0.45 : 1.0;
+
+                                tab-touch := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    scroll-event(ev) => {
+                                        root.scroll-tabs(tab-flick.width, ev.delta-x, ev.delta-y);
+                                        accept
+                                    }
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                            if (!pg.is-default) {
+                                                root.commit-active-edit();
+                                                root.dismiss-sub-input(true);
+                                                root.open-tab-menu(pg.id);
+                                            }
+                                        } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                            root.commit-active-edit();
+                                            root.dismiss-sub-input(true);
+                                            if (!pg.is-default) {
+                                                root.tab-drag-down(pg.id);
+                                            }
+                                        } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                                            if (!pg.is-default) {
+                                                root.tab-drag-up();
+                                            }
+                                        }
+                                    }
+                                    moved => {
+                                        root.panel-pointer-moved();
+                                        if (!pg.is-default) {
+                                            root.tab-drag-move();
+                                        }
+                                    }
+                                    clicked => {
+                                        root.select-page(pg.id);
+                                    }
+
+                                    Text {
+                                        x: 7px;
+                                        width: parent.width - 14px;
+                                        height: 100%;
+                                        text: pg.name;
+                                        font-size: 11.5px;
+                                        font-weight: is-active ? 600 : 400;
+                                        color: is-drop-target ? #FFFFFF : (is-active ? #FFFFFF : (tab-touch.has-hover ? #D8DEE9 : #8A93A2));
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            // Vertical drop bar when dragging custom tabs to reorder
+                            if root.dragging-tab-id != "" && root.tab-drop-x >= 0px: Rectangle {
+                                x: root.tab-drop-x - 1px;
+                                y: 3px;
+                                width: 2px;
+                                height: 20px;
+                                border-radius: 1px;
+                                background: #3FB950;
+                            }
+                        }
+
+                        // Prominent '+' button to add a new page
+                        add-tab-btn := TouchArea {
+                            width: 24px;
+                            height: 22px;
+                            y: 2px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.commit-active-edit();
+                                root.dismiss-sub-input(true);
+                                root.start-add-page();
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: add-tab-btn.has-hover ? #FFFFFF1A : #FFFFFF0A;
+                                border-width: 1px;
+                                border-color: add-tab-btn.has-hover ? #FFFFFF28 : #FFFFFF12;
+
+                                Path {
+                                    x: 6px;
+                                    y: 5px;
+                                    width: 12px;
+                                    height: 12px;
+                                    viewbox-width: 12;
+                                    viewbox-height: 12;
+                                    stroke: add-tab-btn.has-hover ? #FFFFFF : #A8B1C0;
+                                    stroke-width: 1.6px;
+                                    commands: "M 6 1.5 L 6 10.5 M 1.5 6 L 10.5 6";
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !root.settings-open: Rectangle {
+                    height: 1px;
+                    background: #FFFFFF10;
+                }
+
                 // ==================== TASK LIST + COMPLETED ====================
-                if !root.settings-open: Flickable {
+                if !root.settings-open: list-flick := Flickable {
                     vertical-stretch: 1;
+                    content-y <=> root.list-viewport-y;
                     content-height: list-col.preferred-height;
 
                     // Clicking blank empty space inside the list commits any active inline edit or sub-input
@@ -704,6 +1079,7 @@ export component AppWindow inherits Window {
                             border-radius: 6px;
                             background: item.is-sub-input ? (root.sub-input-focused ? #FFFFFF0D : transparent)
                                 : (is-editing ? #FFFFFF16 : (row-hovered ? #FFFFFF0F : transparent));
+                            opacity: (!item.is-sub-input && root.dragging-todo-id == item.id) ? 0.35 : 1.0;
 
                             // Subtle vertical tree guide for expanded children & inline sub-input
                             if item.is-sub: Rectangle {
@@ -718,7 +1094,21 @@ export component AppWindow inherits Window {
                                 visible: !item.is-sub-input;
                                 width: 100%;
                                 height: 100%;
-                                moved => { root.panel-pointer-moved(); }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                        root.commit-active-edit();
+                                        root.dismiss-sub-input(true);
+                                        root.open-todo-menu(item.id);
+                                    } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        root.todo-drag-down(item.id);
+                                    } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                                        root.todo-drag-up();
+                                    }
+                                }
+                                moved => {
+                                    root.panel-pointer-moved();
+                                    root.todo-drag-move();
+                                }
                             }
 
                             // On-demand temporary sub-todo input row (ONLY rendered after clicking '+' on a parent or child!)
@@ -794,6 +1184,13 @@ export component AppWindow inherits Window {
                                     prio-touch := TouchArea {
                                         width: 8px;
                                         height: 100%;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                root.commit-active-edit();
+                                                root.dismiss-sub-input(true);
+                                                root.open-todo-menu(item.id);
+                                            }
+                                        }
                                         clicked => {
                                             root.commit-active-edit();
                                             root.cycle-priority(item.id);
@@ -816,6 +1213,13 @@ export component AppWindow inherits Window {
                                     chk-touch := TouchArea {
                                         width: 20px;
                                         height: 100%;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                root.commit-active-edit();
+                                                root.dismiss-sub-input(true);
+                                                root.open-todo-menu(item.id);
+                                            }
+                                        }
                                         clicked => {
                                             root.commit-active-edit();
                                             root.complete-item(item.id);
@@ -897,8 +1301,22 @@ export component AppWindow inherits Window {
                                             visible: !is-editing;
                                             width: 100%;
                                             height: 100%;
-                                            mouse-cursor: (!item.is-sub && item.sub-total > 0) ? pointer : default;
-                                            moved => { root.panel-pointer-moved(); }
+                                            mouse-cursor: root.dragging-todo-id != "" ? grabbing : ((!item.is-sub && item.sub-total > 0) ? pointer : default);
+                                            pointer-event(ev) => {
+                                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                    root.commit-active-edit();
+                                                    root.dismiss-sub-input(true);
+                                                    root.open-todo-menu(item.id);
+                                                } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                    root.todo-drag-down(item.id);
+                                                } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                                                    root.todo-drag-up();
+                                                }
+                                            }
+                                            moved => {
+                                                root.panel-pointer-moved();
+                                                root.todo-drag-move();
+                                            }
                                             clicked => {
                                                 root.dismiss-sub-input(true);
                                                 if (!item.is-sub && item.sub-total > 0) {
@@ -1199,6 +1617,16 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+
+                    // Priority-constrained horizontal insertion bar during todo drag
+                    if root.dragging-todo-id != "" && root.drag-insert-y >= 0px: Rectangle {
+                        x: 6px;
+                        y: root.drag-insert-y - 1px;
+                        width: parent.width - 12px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: #3FB950;
+                    }
                 }
 
                 if !root.settings-open: Rectangle {
@@ -1249,6 +1677,595 @@ export component AppWindow inherits Window {
                                 if (self.has-focus) {
                                     root.commit-active-edit();
                                     root.dismiss-sub-input(true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== DRAG GHOST PILL ====================
+            if root.dragging-todo-id != "": Rectangle {
+                x: 10px;
+                y: max(6px, min(parent.height - 34px, root.drag-ghost-y - 14px));
+                width: parent.width - 20px;
+                height: 28px;
+                border-radius: 6px;
+                background: #232833EB;
+                border-width: 1px;
+                border-color: root.drag-hover-tab-id != "" ? #3FB950CC : #FFFFFF33;
+
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text: root.drag-ghost-text;
+                    font-size: 12.5px;
+                    color: #FFFFFFEE;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // ==================== UNIFIED TODO RIGHT-CLICK CONTEXT MENU ====================
+            if root.todo-menu-open: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.close-popups();
+                        }
+                    }
+                    moved => { root.panel-pointer-moved(); }
+                }
+
+                Rectangle {
+                    x: max(6px, min(root.todo-menu-x, parent.width - self.width - 6px));
+                    y: max(32px, min(root.todo-menu-y, parent.height - todo-menu-col.preferred-height - 6px));
+                    width: 178px;
+                    height: todo-menu-col.preferred-height;
+                    border-radius: 8px;
+                    background: #1C2028F7;
+                    border-width: 1px;
+                    border-color: #FFFFFF26;
+
+                    todo-menu-col := VerticalLayout {
+                        padding: 5px;
+                        spacing: 2px;
+
+                        // 1. Priority selector row (Urgent / High / Normal)
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 4px;
+
+                            p2-btn := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.set-priority(root.todo-menu-id, 2);
+                                    root.close-popups();
+                                }
+                                moved => { root.panel-pointer-moved(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: root.todo-menu-priority == 2 ? #F25F5C38 : (p2-btn.has-hover ? #F25F5C22 : #FFFFFF08);
+                                    border-width: root.todo-menu-priority == 2 ? 1px : 0px;
+                                    border-color: #F25F5CAA;
+
+                                    Text {
+                                        text: "紧急";
+                                        font-size: 11px;
+                                        color: #F25F5C;
+                                        font-weight: root.todo-menu-priority == 2 ? 600 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            p1-btn := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.set-priority(root.todo-menu-id, 1);
+                                    root.close-popups();
+                                }
+                                moved => { root.panel-pointer-moved(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: root.todo-menu-priority == 1 ? #F5A62338 : (p1-btn.has-hover ? #F5A62322 : #FFFFFF08);
+                                    border-width: root.todo-menu-priority == 1 ? 1px : 0px;
+                                    border-color: #F5A623AA;
+
+                                    Text {
+                                        text: "重要";
+                                        font-size: 11px;
+                                        color: #F5A623;
+                                        font-weight: root.todo-menu-priority == 1 ? 600 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            p0-btn := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.set-priority(root.todo-menu-id, 0);
+                                    root.close-popups();
+                                }
+                                moved => { root.panel-pointer-moved(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: root.todo-menu-priority == 0 ? #FFFFFF22 : (p0-btn.has-hover ? #FFFFFF14 : #FFFFFF08);
+                                    border-width: root.todo-menu-priority == 0 ? 1px : 0px;
+                                    border-color: #FFFFFF55;
+
+                                    Text {
+                                        text: "普通";
+                                        font-size: 11px;
+                                        color: #D2D7E0;
+                                        font-weight: root.todo-menu-priority == 0 ? 600 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #FFFFFF14; }
+
+                        // 2. Archive
+                        m-archive := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.complete-item(root.todo-menu-id);
+                                root.close-popups();
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: m-archive.has-hover ? #FFFFFF14 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: "归档";
+                                    font-size: 12px;
+                                    color: #E6E8EC;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 3. Pin expand (only for top-level parents with sub-todos)
+                        if !root.todo-menu-is-sub && root.todo-menu-has-subs: m-pin := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.toggle-pin-expand(root.todo-menu-id);
+                                root.close-popups();
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: m-pin.has-hover ? #FFFFFF14 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: root.todo-menu-pin-expanded ? "取消固定展开" : "固定展开";
+                                    font-size: 12px;
+                                    color: #E6E8EC;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 4. Add sub-todo
+                        m-addsub := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.todo-menu-is-sub) {
+                                    root.start-add-sub(root.todo-menu-parent-id, root.todo-menu-id);
+                                } else {
+                                    root.start-add-sub(root.todo-menu-id, "");
+                                }
+                                root.close-popups();
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: m-addsub.has-hover ? #FFFFFF14 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: "增加子待办";
+                                    font-size: 12px;
+                                    color: #E6E8EC;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 5. Move to Page (only for top-level todos when other pages exist)
+                        if !root.todo-menu-is-sub && root.todo-menu-move-targets.length > 0: VerticalLayout {
+                            spacing: 2px;
+
+                            m-move := TouchArea {
+                                height: 26px;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.todo-menu-move-open = !root.todo-menu-move-open;
+                                }
+                                moved => { root.panel-pointer-moved(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 5px;
+                                    background: m-move.has-hover ? #FFFFFF14 : transparent;
+
+                                    Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: 100%;
+                                        text: root.todo-menu-move-open ? "移动到分页 ▾" : "移动到分页 ▸";
+                                        font-size: 12px;
+                                        color: #E6E8EC;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if root.todo-menu-move-open: VerticalLayout {
+                                padding-left: 8px;
+                                spacing: 1px;
+
+                                for target-pg in root.todo-menu-move-targets: m-pg-item := TouchArea {
+                                    height: 24px;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.move-todo-to-page(root.todo-menu-id, target-pg.id);
+                                        root.close-popups();
+                                    }
+                                    moved => { root.panel-pointer-moved(); }
+
+                                    Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        border-radius: 4px;
+                                        background: m-pg-item.has-hover ? #3FB9502A : transparent;
+
+                                        Text {
+                                            x: 8px;
+                                            width: parent.width - 16px;
+                                            height: 100%;
+                                            text: target-pg.name;
+                                            font-size: 11.5px;
+                                            color: m-pg-item.has-hover ? #FFFFFF : #B8C0CC;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #FFFFFF14; }
+
+                        // 6. Delete
+                        m-del := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.delete-item(root.todo-menu-id);
+                                root.close-popups();
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: m-del.has-hover ? #F25F5C28 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: "删除";
+                                    font-size: 12px;
+                                    color: #F25F5C;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== CUSTOM TAB RIGHT-CLICK MENU ====================
+            if root.tab-menu-open: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.close-popups();
+                        }
+                    }
+                    moved => { root.panel-pointer-moved(); }
+                }
+
+                Rectangle {
+                    x: root.tab-menu-x;
+                    y: root.tab-menu-y;
+                    width: 106px;
+                    height: tab-menu-col.preferred-height;
+                    border-radius: 7px;
+                    background: #1C2028F7;
+                    border-width: 1px;
+                    border-color: #FFFFFF26;
+
+                    tab-menu-col := VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        tm-rename := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.start-rename-page(root.tab-menu-id);
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: tm-rename.has-hover ? #FFFFFF14 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: "重命名";
+                                    font-size: 12px;
+                                    color: #E6E8EC;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        tm-del := TouchArea {
+                            height: 26px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.request-delete-page(root.tab-menu-id);
+                            }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: tm-del.has-hover ? #F25F5C28 : transparent;
+
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: 100%;
+                                    text: "删除分页";
+                                    font-size: 12px;
+                                    color: #F25F5C;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== DELETE PAGE CONFIRMATION DIALOG ====================
+            if root.delete-page-confirm-open: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #00000088;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.cancel-delete-page(); }
+                    moved => { root.panel-pointer-moved(); }
+                }
+
+                Rectangle {
+                    width: min(parent.width - 24px, 244px);
+                    height: del-dlg-col.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 9px;
+                    background: #1C2028FA;
+                    border-width: 1px;
+                    border-color: #FFFFFF2A;
+
+                    TouchArea { width: 100%; height: 100%; }
+
+                    del-dlg-col := VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "删除分页「" + root.delete-page-name + "」";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #FFFFFF;
+                            wrap: word-wrap;
+                        }
+
+                        if root.delete-page-todo-count > 0: Text {
+                            text: "该分页包含 " + root.delete-page-todo-count + " 条待办，请选择处理方式：";
+                            font-size: 11px;
+                            color: #9AA3B2;
+                            wrap: word-wrap;
+                        }
+
+                        if root.delete-page-todo-count == 0: HorizontalLayout {
+                            height: 28px;
+                            spacing: 6px;
+
+                            dc-cancel-empty := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cancel-delete-page(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dc-cancel-empty.has-hover ? #FFFFFF1E : #FFFFFF10;
+
+                                    Text {
+                                        text: "取消";
+                                        font-size: 11.5px;
+                                        color: #D2D7E0;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            dc-del-empty := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-delete-page(root.delete-page-id, false); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dc-del-empty.has-hover ? #F25F5C55 : #F25F5C33;
+                                    border-width: 1px;
+                                    border-color: #F25F5C66;
+
+                                    Text {
+                                        text: "确认删除";
+                                        font-size: 11.5px;
+                                        color: #FFFFFF;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.delete-page-todo-count > 0: VerticalLayout {
+                            spacing: 5px;
+
+                            dc-move := TouchArea {
+                                height: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-delete-page(root.delete-page-id, false); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dc-move.has-hover ? #3FB95055 : #3FB95033;
+                                    border-width: 1px;
+                                    border-color: #3FB95066;
+
+                                    Text {
+                                        text: "确认并移回默认";
+                                        font-size: 11.5px;
+                                        color: #FFFFFF;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            dc-del-all := TouchArea {
+                                height: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-delete-page(root.delete-page-id, true); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dc-del-all.has-hover ? #F25F5C55 : #F25F5C33;
+                                    border-width: 1px;
+                                    border-color: #F25F5C66;
+
+                                    Text {
+                                        text: "确认并删除待办";
+                                        font-size: 11.5px;
+                                        color: #FFFFFF;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            dc-cancel := TouchArea {
+                                height: 26px;
+                                mouse-cursor: pointer;
+                                clicked => { root.cancel-delete-page(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dc-cancel.has-hover ? #FFFFFF1E : #FFFFFF0D;
+
+                                    Text {
+                                        text: "取消";
+                                        font-size: 11.5px;
+                                        color: #B8C0CC;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }

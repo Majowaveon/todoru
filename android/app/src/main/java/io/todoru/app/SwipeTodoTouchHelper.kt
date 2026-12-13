@@ -1,25 +1,30 @@
 package io.todoru.app
 
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import kotlin.math.abs
 
 /**
- * Horizontal swipe-to-archive touch handler for ListView rows.
- * - Dragging horizontally past [thresholdPx] (left or right) commits [onSwipeCommit].
- * - Vertical scrolling yields immediately to the parent ListView.
- * - Tapping invokes [onTap] (edit/view) instead of accidentally archiving.
- * - Long-pressing invokes [onLongPress].
+ * Unified row touch handler for Android ListView rows:
+ * - Horizontal swipe (left or right past [thresholdPx]) opens the unified context menu ([onSwipeMenu]).
+ * - Vertical drag yields immediately to ListView scrolling.
+ * - Tap invokes [onTap] (expand/collapse parent or edit leaf).
+ * - Long-press initiates drag-to-reorder / drag-to-tab ([onDragStart] / [onDragMove] / [onDragEnd]),
+ *   or [onLongPress] when drag is not enabled (e.g., completed items).
  */
 object SwipeTodoTouchHelper {
 
     fun attach(
         view: View,
         thresholdPx: Float,
-        onSwipeCommit: () -> Unit,
+        onSwipeMenu: (() -> Unit)? = null,
         onTap: (() -> Unit)? = null,
-        onLongPress: (() -> Unit)? = null
+        onLongPress: (() -> Unit)? = null,
+        onDragStart: (() -> Unit)? = null,
+        onDragMove: ((rawX: Float, rawY: Float) -> Unit)? = null,
+        onDragEnd: ((rawX: Float, rawY: Float, cancelled: Boolean) -> Unit)? = null
     ) {
         val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
         val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
@@ -29,11 +34,20 @@ object SwipeTodoTouchHelper {
         var swiping = false
         var verticalScroll = false
         var longPressed = false
+        var dragging = false
 
         val longPressRunnable = Runnable {
             if (!swiping && !verticalScroll) {
                 longPressed = true
-                onLongPress?.invoke()
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (onDragStart != null) {
+                    dragging = true
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    view.alpha = 0.42f
+                    onDragStart.invoke()
+                } else {
+                    onLongPress?.invoke()
+                }
             }
         }
 
@@ -46,7 +60,8 @@ object SwipeTodoTouchHelper {
                     swiping = false
                     verticalScroll = false
                     longPressed = false
-                    if (onLongPress != null) {
+                    dragging = false
+                    if (onDragStart != null || onLongPress != null) {
                         v.removeCallbacks(longPressRunnable)
                         v.postDelayed(longPressRunnable, longPressTimeout)
                     }
@@ -54,10 +69,14 @@ object SwipeTodoTouchHelper {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        onDragMove?.invoke(ev.rawX, ev.rawY)
+                        return@setOnTouchListener true
+                    }
                     val dx = ev.rawX - downX
                     val dy = ev.rawY - downY
                     if (!swiping && !verticalScroll) {
-                        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                        if (onSwipeMenu != null && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
                             swiping = true
                             v.removeCallbacks(longPressRunnable)
                             v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -69,9 +88,9 @@ object SwipeTodoTouchHelper {
                         }
                     }
                     if (swiping) {
-                        v.translationX = dx
-                        val fade = (abs(dx) / (thresholdPx * 1.6f)).coerceIn(0f, 0.78f)
-                        v.alpha = 1f - fade
+                        // Subtle elastic horizontal pull to hint context menu trigger
+                        val maxShift = thresholdPx * 1.15f
+                        v.translationX = dx.coerceIn(-maxShift, maxShift)
                         true
                     } else {
                         false
@@ -81,30 +100,20 @@ object SwipeTodoTouchHelper {
                 MotionEvent.ACTION_UP -> {
                     v.removeCallbacks(longPressRunnable)
                     v.parent?.requestDisallowInterceptTouchEvent(false)
-                    if (swiping) {
+                    if (dragging) {
+                        dragging = false
+                        v.alpha = 1f
+                        onDragEnd?.invoke(ev.rawX, ev.rawY, false)
+                        true
+                    } else if (swiping) {
                         val dx = ev.rawX - downX
-                        if (abs(dx) >= thresholdPx) {
-                            val targetX = if (dx >= 0f) {
-                                maxOf(v.width.toFloat(), thresholdPx * 2f)
-                            } else {
-                                -maxOf(v.width.toFloat(), thresholdPx * 2f)
-                            }
-                            v.animate()
-                                .translationX(targetX)
-                                .alpha(0f)
-                                .setDuration(110L)
-                                .withEndAction {
-                                    v.translationX = 0f
-                                    v.alpha = 1f
-                                    onSwipeCommit()
-                                }
-                                .start()
-                        } else {
-                            v.animate()
-                                .translationX(0f)
-                                .alpha(1f)
-                                .setDuration(150L)
-                                .start()
+                        val triggered = abs(dx) >= thresholdPx
+                        v.animate()
+                            .translationX(0f)
+                            .setDuration(130L)
+                            .start()
+                        if (triggered) {
+                            onSwipeMenu?.invoke()
                         }
                         true
                     } else if (!verticalScroll && !longPressed) {
@@ -122,10 +131,13 @@ object SwipeTodoTouchHelper {
                 MotionEvent.ACTION_CANCEL -> {
                     v.removeCallbacks(longPressRunnable)
                     v.parent?.requestDisallowInterceptTouchEvent(false)
-                    if (swiping) {
+                    if (dragging) {
+                        dragging = false
+                        v.alpha = 1f
+                        onDragEnd?.invoke(ev.rawX, ev.rawY, true)
+                    } else if (swiping) {
                         v.animate()
                             .translationX(0f)
-                            .alpha(1f)
                             .setDuration(120L)
                             .start()
                     }

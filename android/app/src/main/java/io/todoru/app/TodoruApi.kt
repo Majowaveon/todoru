@@ -204,6 +204,33 @@ object TodoruApi {
                         .build()
                 }
 
+                "page_create" -> Request.Builder()
+                    .url("${cfg.serverUrl}/api/pages")
+                    .header("Authorization", "Bearer ${cfg.token}")
+                    .post(entry.payload.toString().toRequestBody(jsonMedia))
+                    .build()
+
+                "page_update" -> {
+                    val id = entry.payload.getString("id")
+                    val body = JSONObject(entry.payload.toString()).apply { remove("id") }
+                    Request.Builder()
+                        .url("${cfg.serverUrl}/api/pages/$id")
+                        .header("Authorization", "Bearer ${cfg.token}")
+                        .patch(body.toString().toRequestBody(jsonMedia))
+                        .build()
+                }
+
+                "page_delete" -> {
+                    val id = entry.payload.getString("id")
+                    val deleteTodos = entry.payload.optBoolean("delete_todos", false)
+                    val mode = if (deleteTodos) "delete_todos" else "move_to_default"
+                    Request.Builder()
+                        .url("${cfg.serverUrl}/api/pages/$id?mode=$mode")
+                        .header("Authorization", "Bearer ${cfg.token}")
+                        .delete()
+                        .build()
+                }
+
                 else -> {
                     store.popOutbox(entry.seq)
                     continue
@@ -212,10 +239,15 @@ object TodoruApi {
 
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful || resp.code == 404 || resp.code == 400) {
-                    if (resp.isSuccessful && entry.op != "delete") {
+                    if (resp.isSuccessful && entry.op != "delete" && entry.op != "page_delete") {
                         val text = resp.body?.string().orEmpty()
                         if (text.isNotEmpty()) {
-                            parseTodo(JSONObject(text))?.let { store.upsertTodo(it) }
+                            val obj = JSONObject(text)
+                            if (entry.op == "page_create" || entry.op == "page_update") {
+                                parsePage(obj)?.let { store.upsertPage(it) }
+                            } else {
+                                parseTodo(obj)?.let { store.upsertTodo(it) }
+                            }
                         }
                     }
                     store.popOutbox(entry.seq)
@@ -249,6 +281,12 @@ object TodoruApi {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return httpErr(resp.code)
             val root = JSONObject(resp.body?.string().orEmpty())
+            val pages = root.optJSONArray("pages")
+            if (pages != null) {
+                for (i in 0 until pages.length()) {
+                    parsePage(pages.getJSONObject(i))?.let { store.upsertPage(it) }
+                }
+            }
             val items = root.optJSONArray("items")
             if (items != null) {
                 for (i in 0 until items.length()) {
@@ -261,11 +299,25 @@ object TodoruApi {
         }
     }
 
+    private fun parsePage(obj: JSONObject): PageItem? {
+        val id = obj.optString("id")
+        if (id.isEmpty()) return null
+        return PageItem(
+            id = id,
+            name = obj.optString("name", ""),
+            sortOrder = obj.optDouble("sort_order", 0.0),
+            createdAt = obj.optLong("created_at", 0L),
+            updatedAt = obj.optLong("updated_at", 0L),
+            deleted = obj.optBoolean("deleted", false)
+        )
+    }
+
     private fun parseTodo(obj: JSONObject): TodoItem? {
         val id = obj.optString("id")
         if (id.isEmpty()) return null
         val compAt = if (obj.isNull("completed_at")) null else obj.optLong("completed_at")
         val parentId = if (obj.isNull("parent_id")) null else obj.optString("parent_id", "").takeIf { it.isNotBlank() }
+        val pageId = if (obj.isNull("page_id")) null else obj.optString("page_id", "").takeIf { it.isNotBlank() }
         return TodoItem(
             id = id,
             title = obj.optString("title", ""),
@@ -276,6 +328,7 @@ object TodoruApi {
             updatedAt = obj.optLong("updated_at", 0L),
             completedAt = compAt,
             parentId = parentId,
+            pageId = pageId,
             deleted = obj.optBoolean("deleted", false)
         )
     }

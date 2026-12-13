@@ -2,7 +2,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use todoru_core::{ClientConfig, TodoItem, UpdateTodoRequest};
+use todoru_core::{
+    ClientConfig, PageItem, TodoItem, UpdatePageRequest, UpdateTodoRequest,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -10,6 +12,9 @@ pub enum OutboxOp {
     Create { item: TodoItem },
     Update { id: String, req: UpdateTodoRequest },
     Delete { id: String },
+    PageCreate { page: PageItem },
+    PageUpdate { id: String, req: UpdatePageRequest },
+    PageDelete { id: String, delete_todos: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +40,15 @@ impl LocalStore {
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 3000;
 
+            CREATE TABLE IF NOT EXISTS pages (
+                id          TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                sort_order  REAL NOT NULL DEFAULT 0,
+                created_at  INTEGER NOT NULL,
+                updated_at  INTEGER NOT NULL,
+                deleted     INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS todos (
                 id           TEXT PRIMARY KEY,
                 title        TEXT NOT NULL,
@@ -45,6 +59,7 @@ impl LocalStore {
                 updated_at   INTEGER NOT NULL,
                 completed_at INTEGER,
                 parent_id    TEXT,
+                page_id      TEXT,
                 deleted      INTEGER NOT NULL DEFAULT 0
             );
 
@@ -61,22 +76,172 @@ impl LocalStore {
         )?;
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN completed_at INTEGER", []);
         let _ = conn.execute("ALTER TABLE todos ADD COLUMN parent_id TEXT", []);
+        let _ = conn.execute("ALTER TABLE todos ADD COLUMN page_id TEXT", []);
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
-        // One-time full resync marker whenever schema adds synced columns (e.g. parent_id)
-        if store.get_meta("schema_sync_ver").as_deref() != Some("3") {
+        // One-time full resync marker whenever schema adds synced tables/columns (pages + page_id)
+        if store.get_meta("schema_sync_ver").as_deref() != Some("4") {
             store.clear_last_sync_ms();
-            store.set_meta("schema_sync_ver", "3");
+            store.set_meta("schema_sync_ver", "4");
         }
         Ok(store)
+    }
+
+    pub fn list_pages(&self) -> Vec<PageItem> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = match conn.prepare(
+            r#"
+            SELECT id, name, sort_order, created_at, updated_at, deleted
+            FROM pages
+            WHERE deleted = 0
+            ORDER BY sort_order ASC, created_at ASC
+            "#,
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(PageItem {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sort_order: r.get(2)?,
+                created_at: r.get(3)?,
+                updated_at: r.get(4)?,
+                deleted: r.get::<_, i64>(5)? != 0,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn get_page(&self, id: &str) -> Option<PageItem> {
+        let conn = self.conn.lock().expect("store lock");
+        conn.query_row(
+            "SELECT id, name, sort_order, created_at, updated_at, deleted FROM pages WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(PageItem {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    sort_order: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    deleted: r.get::<_, i64>(5)? != 0,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn next_page_sort_order(&self) -> f64 {
+        let conn = self.conn.lock().expect("store lock");
+        let max_order: Option<f64> = conn
+            .query_row(
+                "SELECT MAX(sort_order) FROM pages WHERE deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        max_order.unwrap_or(0.0) + 1000.0
+    }
+
+    pub fn upsert_page(&self, page: &PageItem) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            r#"
+            INSERT INTO pages (id, name, sort_order, created_at, updated_at, deleted)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at,
+                deleted = excluded.deleted
+            WHERE excluded.updated_at >= pages.updated_at
+            "#,
+            params![
+                page.id,
+                page.name,
+                page.sort_order,
+                page.created_at,
+                page.updated_at,
+                if page.deleted { 1 } else { 0 },
+            ],
+        );
+    }
+
+    pub fn mark_page_deleted_only(&self, id: &str, updated_at: i64) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            "UPDATE pages SET deleted = 1, updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            params![updated_at, id],
+        );
+    }
+
+    pub fn mark_page_deleted_local(&self, id: &str, updated_at: i64, delete_todos: bool) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            "UPDATE pages SET deleted = 1, updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            params![updated_at, id],
+        );
+        if delete_todos {
+            let _ = conn.execute(
+                r#"
+                UPDATE todos
+                SET deleted = 1, updated_at = MAX(updated_at + 1, ?1)
+                WHERE deleted = 0
+                  AND (page_id = ?2 OR parent_id IN (SELECT id FROM todos WHERE page_id = ?2))
+                "#,
+                params![updated_at, id],
+            );
+        } else {
+            let _ = conn.execute(
+                r#"
+                UPDATE todos
+                SET page_id = NULL, updated_at = MAX(updated_at + 1, ?1)
+                WHERE deleted = 0
+                  AND (page_id = ?2 OR parent_id IN (SELECT id FROM todos WHERE page_id = ?2))
+                "#,
+                params![updated_at, id],
+            );
+        }
+    }
+
+    pub fn page_todo_count(&self, page_id: &str) -> usize {
+        let conn = self.conn.lock().expect("store lock");
+        conn.query_row(
+            "SELECT COUNT(*) FROM todos WHERE deleted = 0 AND page_id = ?1",
+            params![page_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    pub fn update_children_page_local(
+        &self,
+        parent_id: &str,
+        page_id: Option<&str>,
+        updated_at: i64,
+    ) {
+        let conn = self.conn.lock().expect("store lock");
+        let _ = conn.execute(
+            "UPDATE todos SET page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE parent_id = ?3 AND deleted = 0",
+            params![page_id, updated_at, parent_id],
+        );
     }
 
     pub fn list_visible(&self) -> Vec<TodoItem> {
         let conn = self.conn.lock().expect("store lock");
         let mut stmt = match conn.prepare(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted
             FROM todos
             WHERE deleted = 0
             ORDER BY done ASC, priority DESC, sort_order ASC, created_at ASC
@@ -96,7 +261,8 @@ impl LocalStore {
                 updated_at: r.get(6)?,
                 completed_at: r.get(7)?,
                 parent_id: r.get(8)?,
-                deleted: r.get::<_, i64>(9)? != 0,
+                page_id: r.get(9)?,
+                deleted: r.get::<_, i64>(10)? != 0,
             })
         });
         match rows {
@@ -109,7 +275,7 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         conn.query_row(
             r#"
-            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted
             FROM todos WHERE id = ?1
             "#,
             params![id],
@@ -124,7 +290,8 @@ impl LocalStore {
                     updated_at: r.get(6)?,
                     completed_at: r.get(7)?,
                     parent_id: r.get(8)?,
-                    deleted: r.get::<_, i64>(9)? != 0,
+                    page_id: r.get(9)?,
+                    deleted: r.get::<_, i64>(10)? != 0,
                 })
             },
         )
@@ -151,8 +318,8 @@ impl LocalStore {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute(
             r#"
-            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, deleted)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            INSERT INTO todos (id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 done = excluded.done,
@@ -161,6 +328,7 @@ impl LocalStore {
                 updated_at = excluded.updated_at,
                 completed_at = excluded.completed_at,
                 parent_id = excluded.parent_id,
+                page_id = excluded.page_id,
                 deleted = excluded.deleted
             WHERE excluded.updated_at >= todos.updated_at
             "#,
@@ -174,6 +342,7 @@ impl LocalStore {
                 item.updated_at,
                 item.completed_at,
                 item.parent_id,
+                item.page_id,
                 if item.deleted { 1 } else { 0 },
             ],
         );
@@ -190,15 +359,27 @@ impl LocalStore {
     pub fn clear_all_todos(&self) {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute("DELETE FROM todos", []);
+        let _ = conn.execute("DELETE FROM pages", []);
         let _ = conn.execute("DELETE FROM outbox", []);
         let _ = conn.execute("DELETE FROM meta WHERE k = 'last_sync_ms'", []);
     }
 
-    /// Keep current non-deleted local todos and re-queue them with fresh UUIDs to merge into a newly imported account.
+    /// Keep current non-deleted local pages & todos and re-queue them with fresh UUIDs to merge into a newly imported account.
     pub fn requeue_local_for_merge(&self) {
+        let existing_pages = self.list_pages();
         let existing = self.list_visible();
         self.clear_all_todos();
         let now = todoru_core::now_ms();
+        let mut page_id_map = std::collections::HashMap::new();
+        for mut page in existing_pages {
+            let new_pid = todoru_core::new_id();
+            page_id_map.insert(page.id.clone(), new_pid.clone());
+            page.id = new_pid;
+            page.updated_at = now;
+            self.upsert_page(&page);
+            self.push_outbox(&OutboxOp::PageCreate { page });
+        }
+
         let mut id_map = std::collections::HashMap::new();
         for item in &existing {
             id_map.insert(item.id.clone(), todoru_core::new_id());
@@ -216,10 +397,15 @@ impl LocalStore {
                 .parent_id
                 .as_ref()
                 .and_then(|pid| id_map.get(pid).cloned());
+            let remapped_page = item
+                .page_id
+                .as_ref()
+                .and_then(|pid| page_id_map.get(pid).cloned());
             let was_done = item.done;
             let comp_at = item.completed_at;
             item.id = new_todo_id.clone();
             item.parent_id = remapped_parent;
+            item.page_id = remapped_page;
             item.updated_at = now;
             self.upsert_todo(&item);
             self.push_outbox(&OutboxOp::Create { item: item.clone() });

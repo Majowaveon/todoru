@@ -4,8 +4,8 @@ use reqwest::{Certificate, Client};
 use std::sync::Arc;
 use std::time::Duration;
 use todoru_core::{
-    BootstrapRequest, BootstrapResponse, ClientConfig, CreateTodoRequest, DEFAULT_SERVER_URL,
-    SseEvent, SyncResponse, TodoItem,
+    BootstrapRequest, BootstrapResponse, ClientConfig, CreatePageRequest, CreateTodoRequest,
+    DEFAULT_SERVER_URL, PageItem, SseEvent, SyncResponse, TodoItem,
 };
 use tokio::sync::mpsc;
 
@@ -380,6 +380,7 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
                     priority: item.priority,
                     sort_order: Some(item.sort_order),
                     parent_id: item.parent_id.clone(),
+                    page_id: item.page_id.clone(),
                     updated_at: Some(item.updated_at),
                 };
                 let resp = client
@@ -435,6 +436,71 @@ async fn flush_outbox(client: &Client, cfg: &ClientConfig, store: &LocalStore) -
                     return Err(http_err_reason(resp.status().as_u16()));
                 }
             }
+            OutboxOp::PageCreate { page } => {
+                let req = CreatePageRequest {
+                    id: Some(page.id.clone()),
+                    name: page.name.clone(),
+                    sort_order: Some(page.sort_order),
+                    updated_at: Some(page.updated_at),
+                };
+                let resp = client
+                    .post(format!("{}/api/pages", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
+                    .bearer_auth(&cfg.token)
+                    .json(&req)
+                    .send()
+                    .await
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() {
+                    if let Ok(saved) = resp.json::<PageItem>().await {
+                        store.upsert_page(&saved);
+                    }
+                    store.pop_outbox(entry.seq);
+                } else if resp.status().as_u16() == 400 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
+                }
+            }
+            OutboxOp::PageUpdate { id, req } => {
+                let resp = client
+                    .patch(format!("{}/api/pages/{id}", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
+                    .bearer_auth(&cfg.token)
+                    .json(&req)
+                    .send()
+                    .await
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() {
+                    if let Ok(saved) = resp.json::<PageItem>().await {
+                        store.upsert_page(&saved);
+                    }
+                    store.pop_outbox(entry.seq);
+                } else if resp.status().as_u16() == 404 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
+                }
+            }
+            OutboxOp::PageDelete { id, delete_todos } => {
+                let mode = if delete_todos {
+                    "delete_todos"
+                } else {
+                    "move_to_default"
+                };
+                let resp = client
+                    .delete(format!("{}/api/pages/{id}?mode={mode}", cfg.server_url))
+                    .timeout(Duration::from_secs(15))
+                    .bearer_auth(&cfg.token)
+                    .send()
+                    .await
+                    .map_err(|e| net_err_reason(&e))?;
+                if resp.status().is_success() || resp.status().as_u16() == 404 {
+                    store.pop_outbox(entry.seq);
+                } else {
+                    return Err(http_err_reason(resp.status().as_u16()));
+                }
+            }
         }
     }
     Ok(())
@@ -475,6 +541,9 @@ async fn delta_sync(
         .json::<SyncResponse>()
         .await
         .map_err(|_| "服务器返回数据格式异常".to_string())?;
+    for page in sync.pages {
+        store.upsert_page(&page);
+    }
     for item in sync.items {
         store.upsert_todo(&item);
     }
@@ -504,6 +573,17 @@ fn handle_sse_frame(frame: &str, store: &LocalStore) -> bool {
         }
         SseEvent::Delete { id, updated_at } => {
             store.mark_deleted(&id, updated_at);
+            store.set_last_sync_ms(updated_at);
+            true
+        }
+        SseEvent::PageUpsert { page } => {
+            let ts = page.updated_at;
+            store.upsert_page(&page);
+            store.set_last_sync_ms(ts);
+            true
+        }
+        SseEvent::PageDelete { id, updated_at } => {
+            store.mark_page_deleted_only(&id, updated_at);
             store.set_last_sync_ms(updated_at);
             true
         }

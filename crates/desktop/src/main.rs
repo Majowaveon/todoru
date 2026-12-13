@@ -30,7 +30,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use todoru_core::{
-    BUILD_VERSION, ClientConfig, ConnectionUri, TodoItem, UpdateTodoRequest, new_id, now_ms,
+    BUILD_VERSION, ClientConfig, ConnectionUri, PageItem, TodoItem, UpdatePageRequest,
+    UpdateTodoRequest, clamp_priority, compute_insert_sort_order, new_id, now_ms,
     parse_priority_prefix,
 };
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -52,6 +53,10 @@ const INNER_BREAKTHROUGH_LOGICAL: f32 = 36.0;
 const OUTER_HOVER_OPEN_MS: u64 = 120;
 const INNER_HOVER_OPEN_MS: u64 = 220;
 const LEAVE_CLOSE_MS: u64 = 350;
+const TAB_BAR_TOP_LOGICAL: f32 = 30.0;
+const TAB_BAR_BOTTOM_LOGICAL: f32 = 58.0;
+const LIST_TOP_LOGICAL: f32 = 61.0;
+const DRAG_THRESHOLD_LOGICAL: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DockEdge {
@@ -94,6 +99,27 @@ struct ResizeSession {
 }
 
 #[derive(Debug)]
+struct ItemDragSession {
+    id: String,
+    is_sub: bool,
+    parent_id: Option<String>,
+    priority: u8,
+    title_preview: String,
+    start_cursor: (i32, i32),
+    active: bool,
+    target_tab_id: Option<Option<String>>,
+    target_slot_idx: Option<usize>,
+}
+
+#[derive(Debug)]
+struct TabDragSession {
+    page_id: String,
+    start_cursor: (i32, i32),
+    active: bool,
+    target_idx: Option<usize>,
+}
+
+#[derive(Debug)]
 struct DockState {
     edge: DockEdge,
     win_x_phys: i32,
@@ -107,6 +133,9 @@ struct DockState {
     leave_since: Option<Instant>,
     drag: Option<DragSession>,
     resize: Option<ResizeSession>,
+    item_drag: Option<ItemDragSession>,
+    tab_drag: Option<TabDragSession>,
+    suppress_click_until: Option<Instant>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -181,7 +210,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         leave_since: None,
         drag: None,
         resize: None,
+        item_drag: None,
+        tab_drag: None,
+        suppress_click_until: None,
     }));
+
+    // Restore last selected page (falls back to "" = 默认 if deleted)
+    let saved_page_id = store.get_meta("active_page_id").unwrap_or_default();
+    let initial_page_id = if !saved_page_id.is_empty()
+        && store.list_pages().iter().any(|p| p.id == saved_page_id)
+    {
+        saved_page_id
+    } else {
+        String::new()
+    };
+    app.set_active_page_id(SharedString::from(&initial_page_id));
 
     let completing_ids: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     let saved_pin_expanded: HashSet<String> = store
@@ -375,7 +418,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Anti-stuck safeguard: if left mouse button is physically UP, clear any stale drag/resize session!
+        // Anti-stuck safeguard: if left mouse button is physically UP, clear any stale drag/resize/item-drag session!
         if !is_lbutton_down() {
             let mut st = dock_poll.borrow_mut();
             let mut changed = false;
@@ -387,14 +430,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 st.resize = None;
                 changed = true;
             }
+            let stale_item_drag = st.item_drag.is_some();
+            let stale_tab_drag = st.tab_drag.is_some();
             if changed {
                 persist_dock_state(&store_poll, &st);
+            }
+            drop(st);
+            if stale_item_drag {
+                finish_item_drag(&win, &store_poll, &dock_poll, &comp_poll, &pin_exp_poll, &sync_poll);
+            }
+            if stale_tab_drag {
+                finish_tab_drag(&win, &store_poll, &dock_poll, &comp_poll, &pin_exp_poll, &sync_poll);
+            }
+        } else {
+            // Keep drag visuals & gentle edge auto-scroll responsive even if cursor leaves row TouchArea
+            let has_item_drag = dock_poll.borrow().item_drag.is_some();
+            let has_tab_drag = dock_poll.borrow().tab_drag.is_some();
+            if has_item_drag {
+                update_item_drag(&win, &dock_poll, true);
+            } else if has_tab_drag {
+                update_tab_drag(&win, &dock_poll);
             }
         }
 
         // Check true OS foreground focus!
         // When user clicks another app (Chrome / VS Code / Desktop), immediately commit any active
-        // inline edit, clear startup_hold, and stop letting stale internal Slint focus block auto-tuck!
+        // inline edit, close popups, clear startup_hold, and stop letting stale internal Slint focus block auto-tuck!
         let fg = is_window_foreground();
         if !fg {
             if !win.get_editing_id().is_empty() {
@@ -404,6 +465,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if !win.get_adding_sub_parent_id().is_empty() || win.get_sub_input_focused() {
                 dismiss_sub_input(&win, &store_poll, &dock_poll, &comp_poll, &pin_exp_poll, &sync_poll, true);
+            }
+            if win.get_todo_menu_open() || win.get_tab_menu_open() || win.get_adding_page() || !win.get_renaming_page_id().is_empty() {
+                close_all_popups(&win, &dock_poll);
+                win.set_adding_page(false);
+                win.set_renaming_page_id(SharedString::new());
             }
             dock_poll.borrow_mut().startup_hold = false;
         }
@@ -418,6 +484,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let st = dock_poll.borrow();
                 let busy = st.drag.is_some()
                     || st.resize.is_some()
+                    || st.item_drag.is_some()
+                    || st.tab_drag.is_some()
+                    || win.get_any_popup_open()
                     || (fg
                         && (win.get_any_input_focused()
                             || !win.get_draft_text().is_empty()
@@ -522,6 +591,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || st.startup_hold
             || st.drag.is_some()
             || st.resize.is_some()
+            || st.item_drag.is_some()
+            || st.tab_drag.is_some()
+            || win.get_any_popup_open()
             || actively_typing
         {
             st.leave_since = None;
@@ -728,6 +800,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pin_exp = pinned_expanded.clone();
         app.on_toggle_expand(move |id| {
             if let Some(win) = weak.upgrade() {
+                if dock
+                    .borrow()
+                    .suppress_click_until
+                    .is_some_and(|t| Instant::now() < t)
+                {
+                    return;
+                }
                 let is_pinned = pin_exp.lock().expect("pin_expanded lock").contains(id.as_str());
                 if is_pinned {
                     return;
@@ -822,7 +901,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Submit new top-level todo
+    // Submit new top-level todo (assigned to active page)
     {
         let weak = app.as_weak();
         let store = store.clone();
@@ -835,6 +914,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if title.is_empty() {
                 return;
             }
+            let page_id = weak
+                .upgrade()
+                .map(|w| w.get_active_page_id().to_string())
+                .filter(|s| !s.is_empty());
             let now = now_ms();
             let item = TodoItem {
                 id: new_id(),
@@ -846,6 +929,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 updated_at: now,
                 completed_at: None,
                 parent_id: None,
+                page_id,
                 deleted: false,
             };
             store.upsert_todo(&item);
@@ -1024,6 +1108,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sync_tx = sync_tx.clone();
         app.on_start_edit(move |id, title| {
             if let Some(win) = weak.upgrade() {
+                if dock
+                    .borrow()
+                    .suppress_click_until
+                    .is_some_and(|t| Instant::now() < t)
+                {
+                    return;
+                }
                 let prev_id = win.get_editing_id().to_string();
                 if !prev_id.is_empty() && prev_id != id.as_str() {
                     let prev_txt = win.get_editing_text().to_string();
@@ -1447,6 +1538,488 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // ==================== SET PRIORITY / MOVE PAGE / CONTEXT MENUS ====================
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_set_priority(move |id, prio| {
+            let Some(mut item) = store.get_todo(id.as_str()) else {
+                return;
+            };
+            let next_p = clamp_priority(prio.clamp(0, 2) as u8);
+            if item.priority != next_p {
+                item.priority = next_p;
+                item.updated_at = now_ms().max(item.updated_at + 1);
+                store.upsert_todo(&item);
+                store.push_outbox(&OutboxOp::Update {
+                    id: item.id.clone(),
+                    req: UpdateTodoRequest {
+                        priority: Some(next_p),
+                        updated_at: Some(item.updated_at),
+                        ..Default::default()
+                    },
+                });
+                let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            }
+            if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_move_todo_to_page(move |id, target_page_id| {
+            let target = if target_page_id.is_empty() {
+                None
+            } else {
+                Some(target_page_id.as_str())
+            };
+            move_todo_to_page(&store, &sync_tx, id.as_str(), target);
+            if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_close_popups(move || {
+            if let Some(win) = weak.upgrade() {
+                close_all_popups(&win, &dock);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let pin_exp = pinned_expanded.clone();
+        app.on_open_todo_menu(move |id| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let Some(item) = store.get_todo(id.as_str()) else {
+                return;
+            };
+            let is_sub = item.parent_id.is_some();
+            let has_subs = !is_sub
+                && store
+                    .list_visible()
+                    .iter()
+                    .any(|t| t.parent_id.as_deref() == Some(item.id.as_str()));
+            let is_pin_exp = has_subs
+                && pin_exp
+                    .lock()
+                    .expect("pin_expanded lock")
+                    .contains(item.id.as_str());
+
+            // Build target pages list (all pages except item's current page)
+            let cur_pid = item.page_id.as_deref().unwrap_or("");
+            let mut targets = Vec::new();
+            let custom_pages = store.list_pages();
+            if !is_sub && !custom_pages.is_empty() {
+                if !cur_pid.is_empty() {
+                    targets.push(UiPage {
+                        id: SharedString::new(),
+                        name: SharedString::from("默认"),
+                        is_default: true,
+                        tab_x: 0.0,
+                        tab_width: 44.0,
+                    });
+                }
+                for p in custom_pages {
+                    if p.id != cur_pid {
+                        targets.push(UiPage {
+                            id: SharedString::from(&p.id),
+                            name: SharedString::from(&p.name),
+                            is_default: false,
+                            tab_x: 0.0,
+                            tab_width: estimate_tab_width(&p.name),
+                        });
+                    }
+                }
+            }
+
+            let (lx, ly) = cursor_in_window_logical(&win).unwrap_or((30.0, 80.0));
+            win.set_tab_menu_open(false);
+            win.set_delete_page_confirm_open(false);
+            win.set_todo_menu_id(SharedString::from(&item.id));
+            win.set_todo_menu_parent_id(SharedString::from(
+                item.parent_id.as_deref().unwrap_or(""),
+            ));
+            win.set_todo_menu_priority(item.priority as i32);
+            win.set_todo_menu_is_sub(is_sub);
+            win.set_todo_menu_has_subs(has_subs);
+            win.set_todo_menu_pin_expanded(is_pin_exp);
+            win.set_todo_menu_move_open(false);
+            win.set_todo_menu_move_targets(ModelRc::new(VecModel::from(targets)));
+            win.set_todo_menu_open(true);
+            // Ensure window is tall enough before clamping menu coordinates
+            apply_window_geometry(&win, &dock);
+
+            let scale = win.window().scale_factor().max(1.0);
+            let win_w = win.window().size().width as f32 / scale;
+            let win_h = win.window().size().height as f32 / scale;
+            let menu_w = 178.0f32;
+            let est_h = 165.0f32
+                + if has_subs { 28.0 } else { 0.0 }
+                + if !is_sub { 28.0 } else { 0.0 };
+            let mx = lx.clamp(6.0, (win_w - menu_w - 6.0).max(6.0));
+            let my = ly.clamp(32.0, (win_h - est_h - 6.0).max(32.0));
+            win.set_todo_menu_x(mx);
+            win.set_todo_menu_y(my);
+        });
+    }
+
+    // ==================== PAGE TABS CALLBACKS ====================
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        app.on_select_page(move |pid| {
+            if let Some(win) = weak.upgrade() {
+                if dock
+                    .borrow()
+                    .suppress_click_until
+                    .is_some_and(|t| Instant::now() < t)
+                {
+                    return;
+                }
+                if win.get_active_page_id() == pid {
+                    return;
+                }
+                win.set_active_page_id(pid.clone());
+                store.set_meta("active_page_id", pid.as_str());
+                win.set_expanded_parent_id(SharedString::new());
+                win.set_adding_sub_parent_id(SharedString::new());
+                win.set_adding_sub_after_id(SharedString::new());
+                win.set_list_viewport_y(0.0);
+                close_all_popups(&win, &dock);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_start_add_page(move || {
+            if let Some(win) = weak.upgrade() {
+                close_all_popups(&win, &dock);
+                win.set_renaming_page_id(SharedString::new());
+                win.set_new_page_name(SharedString::new());
+                win.set_adding_page(true);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_commit_add_page(move |raw_name| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.set_adding_page(false);
+            win.set_new_page_name(SharedString::new());
+            let name: String = raw_name.trim().chars().take(20).collect();
+            if name.is_empty() || name == "默认" {
+                return;
+            }
+            // If a page with same name already exists, simply switch to it
+            if let Some(existing) = store.list_pages().into_iter().find(|p| p.name == name) {
+                win.set_active_page_id(SharedString::from(&existing.id));
+                store.set_meta("active_page_id", &existing.id);
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+                return;
+            }
+            let now = now_ms();
+            let page = PageItem {
+                id: new_id(),
+                name,
+                sort_order: store.next_page_sort_order(),
+                created_at: now,
+                updated_at: now,
+                deleted: false,
+            };
+            let new_pid = page.id.clone();
+            store.upsert_page(&page);
+            store.push_outbox(&OutboxOp::PageCreate { page });
+            store.set_meta("active_page_id", &new_pid);
+            win.set_active_page_id(SharedString::from(&new_pid));
+            win.set_list_viewport_y(0.0);
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        app.on_cancel_add_page(move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_adding_page(false);
+                win.set_new_page_name(SharedString::new());
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_open_tab_menu(move |pid| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            if pid.is_empty() {
+                return;
+            }
+            let (lx, ly) = cursor_in_window_logical(&win).unwrap_or((60.0, 52.0));
+            let scale = win.window().scale_factor().max(1.0);
+            let win_w = win.window().size().width as f32 / scale;
+            win.set_todo_menu_open(false);
+            win.set_delete_page_confirm_open(false);
+            win.set_tab_menu_id(pid);
+            win.set_tab_menu_x(lx.clamp(6.0, (win_w - 112.0).max(6.0)));
+            win.set_tab_menu_y(ly.max(52.0).min(80.0));
+            win.set_tab_menu_open(true);
+            apply_window_geometry(&win, &dock);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        app.on_start_rename_page(move |pid| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            close_all_popups(&win, &dock);
+            if let Some(pg) = store.get_page(pid.as_str()) {
+                win.set_adding_page(false);
+                win.set_renaming_page_id(SharedString::from(&pg.id));
+                win.set_rename_page_text(SharedString::from(&pg.name));
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_commit_rename_page(move |pid, raw_name| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.set_renaming_page_id(SharedString::new());
+            win.set_rename_page_text(SharedString::new());
+            let name: String = raw_name.trim().chars().take(20).collect();
+            if name.is_empty() || name == "默认" {
+                return;
+            }
+            if let Some(mut pg) = store.get_page(pid.as_str()) {
+                if pg.name != name {
+                    pg.name = name.clone();
+                    pg.updated_at = now_ms().max(pg.updated_at + 1);
+                    store.upsert_page(&pg);
+                    store.push_outbox(&OutboxOp::PageUpdate {
+                        id: pg.id.clone(),
+                        req: UpdatePageRequest {
+                            name: Some(name),
+                            sort_order: None,
+                            updated_at: Some(pg.updated_at),
+                        },
+                    });
+                    let _ = sync_tx.send(SyncCommand::FlushAndSync);
+                }
+            }
+            refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        app.on_cancel_rename_page(move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_renaming_page_id(SharedString::new());
+                win.set_rename_page_text(SharedString::new());
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        app.on_request_delete_page(move |pid| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.set_tab_menu_open(false);
+            win.set_todo_menu_open(false);
+            let Some(pg) = store.get_page(pid.as_str()) else {
+                return;
+            };
+            let cnt = store.page_todo_count(&pg.id);
+            win.set_delete_page_id(SharedString::from(&pg.id));
+            win.set_delete_page_name(SharedString::from(&pg.name));
+            win.set_delete_page_todo_count(cnt as i32);
+            win.set_delete_page_confirm_open(true);
+            apply_window_geometry(&win, &dock);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_confirm_delete_page(move |pid, delete_todos| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            win.set_delete_page_confirm_open(false);
+            let ts = now_ms();
+            store.mark_page_deleted_local(pid.as_str(), ts, delete_todos);
+            store.push_outbox(&OutboxOp::PageDelete {
+                id: pid.to_string(),
+                delete_todos,
+            });
+            if win.get_active_page_id() == pid {
+                win.set_active_page_id(SharedString::new());
+                store.set_meta("active_page_id", "");
+            }
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_cancel_delete_page(move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_delete_page_confirm_open(false);
+                apply_window_geometry(&win, &dock);
+            }
+        });
+    }
+
+    // ==================== TODO DRAG-TO-REORDER & DRAG-INTO-TAB ====================
+    {
+        let store = store.clone();
+        let dock = dock.clone();
+        app.on_todo_drag_down(move |id| {
+            let Some(cursor) = get_cursor_pos() else {
+                return;
+            };
+            let Some(item) = store.get_todo(id.as_str()) else {
+                return;
+            };
+            let mut st = dock.borrow_mut();
+            st.startup_hold = false;
+            st.item_drag = Some(ItemDragSession {
+                id: item.id,
+                is_sub: item.parent_id.is_some(),
+                parent_id: item.parent_id,
+                priority: item.priority,
+                title_preview: format_preview(&item.title),
+                start_cursor: cursor,
+                active: false,
+                target_tab_id: None,
+                target_slot_idx: None,
+            });
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_todo_drag_move(move || {
+            if let Some(win) = weak.upgrade() {
+                update_item_drag(&win, &dock, false);
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_todo_drag_up(move || {
+            if let Some(win) = weak.upgrade() {
+                finish_item_drag(&win, &store, &dock, &comp, &pin_exp, &sync_tx);
+            }
+        });
+    }
+
+    // ==================== CUSTOM TAB DRAG-TO-REORDER ====================
+    {
+        let dock = dock.clone();
+        app.on_tab_drag_down(move |pid| {
+            if pid.is_empty() {
+                return;
+            }
+            let Some(cursor) = get_cursor_pos() else {
+                return;
+            };
+            let mut st = dock.borrow_mut();
+            st.startup_hold = false;
+            st.tab_drag = Some(TabDragSession {
+                page_id: pid.to_string(),
+                start_cursor: cursor,
+                active: false,
+                target_idx: None,
+            });
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_tab_drag_move(move || {
+            if let Some(win) = weak.upgrade() {
+                update_tab_drag(&win, &dock);
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_tab_drag_up(move || {
+            if let Some(win) = weak.upgrade() {
+                finish_tab_drag(&win, &store, &dock, &comp, &pin_exp, &sync_tx);
+            }
+        });
+    }
+
     app.run()?;
     Ok(())
 }
@@ -1492,6 +2065,7 @@ fn insert_sub_todo(
         store.next_sort_order()
     };
 
+    let parent_page_id = store.get_todo(pid).and_then(|p| p.page_id);
     let now = now_ms();
     let item_id = new_id();
     let item = TodoItem {
@@ -1504,6 +2078,7 @@ fn insert_sub_todo(
         updated_at: now,
         completed_at: None,
         parent_id: Some(pid.to_string()),
+        page_id: parent_page_id,
         deleted: false,
     };
     store.upsert_todo(&item);
@@ -1639,16 +2214,539 @@ fn format_preview(title: &str) -> String {
     }
 }
 
+fn estimate_tab_width(name: &str) -> f32 {
+    let mut px = 16.0f32;
+    for ch in name.chars() {
+        px += if ch.is_ascii() { 7.2 } else { 12.2 };
+    }
+    px.clamp(44.0, 128.0)
+}
+
+fn cursor_in_window_logical(win: &AppWindow) -> Option<(f32, f32)> {
+    let (cx, cy) = get_cursor_pos()?;
+    let pos = win.window().position();
+    let scale = win.window().scale_factor().max(1.0);
+    Some(((cx - pos.x) as f32 / scale, (cy - pos.y) as f32 / scale))
+}
+
+fn close_all_popups(win: &AppWindow, dock: &Rc<RefCell<DockState>>) {
+    let was_open = win.get_todo_menu_open()
+        || win.get_tab_menu_open()
+        || win.get_delete_page_confirm_open();
+    win.set_todo_menu_open(false);
+    win.set_todo_menu_move_open(false);
+    win.set_tab_menu_open(false);
+    win.set_delete_page_confirm_open(false);
+    if was_open {
+        apply_window_geometry(win, dock);
+    }
+}
+
+fn move_todo_to_page(
+    store: &LocalStore,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+    todo_id: &str,
+    target_page: Option<&str>,
+) {
+    let Some(mut item) = store.get_todo(todo_id) else {
+        return;
+    };
+    // Sub-todos cannot move independently across pages
+    if item.parent_id.is_some() {
+        return;
+    }
+    let next_page = target_page
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if item.page_id == next_page {
+        return;
+    }
+    let ts = now_ms().max(item.updated_at + 1);
+    item.page_id = next_page.clone();
+    item.updated_at = ts;
+    store.upsert_todo(&item);
+    store.update_children_page_local(&item.id, next_page.as_deref(), ts);
+    store.push_outbox(&OutboxOp::Update {
+        id: item.id,
+        req: UpdateTodoRequest {
+            page_id: Some(next_page),
+            updated_at: Some(ts),
+            ..Default::default()
+        },
+    });
+    let _ = sync_tx.send(SyncCommand::FlushAndSync);
+}
+
+fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autoscroll: bool) {
+    let Some((cx, cy)) = get_cursor_pos() else {
+        return;
+    };
+    let pos = win.window().position();
+    let sz = win.window().size();
+    let scale = win.window().scale_factor().max(1.0);
+    let lx = (cx - pos.x) as f32 / scale;
+    let ly = (cy - pos.y) as f32 / scale;
+    let win_h = sz.height as f32 / scale;
+
+    let mut st = dock.borrow_mut();
+    let Some(sess) = st.item_drag.as_mut() else {
+        return;
+    };
+
+    if !sess.active {
+        let dx = (cx - sess.start_cursor.0) as f32 / scale;
+        let dy = (cy - sess.start_cursor.1) as f32 / scale;
+        if (dx * dx + dy * dy).sqrt() < DRAG_THRESHOLD_LOGICAL {
+            return;
+        }
+        sess.active = true;
+        win.set_dragging_todo_id(SharedString::from(&sess.id));
+        win.set_drag_ghost_text(SharedString::from(&sess.title_preview));
+    }
+
+    win.set_drag_ghost_y(ly);
+
+    // 1. Check drop onto tab bar (ONLY for top-level todos)
+    let active_pid = win.get_active_page_id().to_string();
+    if !sess.is_sub && ly >= TAB_BAR_TOP_LOGICAL - 6.0 && ly <= TAB_BAR_BOTTOM_LOGICAL + 4.0 {
+        let tab_vx = win.get_tab_viewport_x();
+        let tab_local_x = lx - 8.0 - tab_vx;
+        let pages_model = win.get_pages();
+        let mut hovered: Option<(Option<String>, String)> = None;
+        for i in 0..pages_model.row_count() {
+            if let Some(pg) = pages_model.row_data(i) {
+                if tab_local_x >= pg.tab_x && tab_local_x <= pg.tab_x + pg.tab_width {
+                    let pg_id = pg.id.to_string();
+                    if pg_id != active_pid {
+                        let key = if pg.is_default {
+                            "__default__".to_string()
+                        } else {
+                            pg_id.clone()
+                        };
+                        let target = if pg.is_default { None } else { Some(pg_id) };
+                        hovered = Some((target, key));
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some((target, key)) = hovered {
+            sess.target_tab_id = Some(target);
+            sess.target_slot_idx = None;
+            win.set_drag_hover_tab_id(SharedString::from(key));
+            win.set_drag_insert_y(-100.0);
+            return;
+        }
+    }
+
+    sess.target_tab_id = None;
+    win.set_drag_hover_tab_id(SharedString::new());
+
+    // 2. Gentle list auto-scroll when dragging near top/bottom edge of list area
+    let list_bottom = (win_h - 40.0).max(LIST_TOP_LOGICAL + 40.0);
+    if allow_autoscroll {
+        let cur_vy = win.get_list_viewport_y();
+        if ly < LIST_TOP_LOGICAL + 20.0 && ly > TAB_BAR_BOTTOM_LOGICAL {
+            win.set_list_viewport_y((cur_vy + 10.0).min(0.0));
+        } else if ly > list_bottom - 20.0 && ly < win_h {
+            win.set_list_viewport_y(cur_vy - 10.0);
+        }
+    }
+
+    // 3. Priority-constrained list insertion slot computation
+    let list_vy = win.get_list_viewport_y();
+    let content_y = (ly - LIST_TOP_LOGICAL) - list_vy;
+    let items_model = win.get_active_items();
+    let count = items_model.row_count();
+
+    struct RowSpan {
+        id: String,
+        parent_id: String,
+        is_sub: bool,
+        is_sub_input: bool,
+        priority: u8,
+        top: f32,
+        bottom: f32,
+    }
+    let mut rows = Vec::with_capacity(count);
+    let mut y_acc = 0.0f32;
+    for i in 0..count {
+        if let Some(r) = items_model.row_data(i) {
+            let h = if r.is_sub_input { 28.0 } else { 32.0 };
+            rows.push(RowSpan {
+                id: r.id.to_string(),
+                parent_id: r.parent_id.to_string(),
+                is_sub: r.is_sub,
+                is_sub_input: r.is_sub_input,
+                priority: r.priority.clamp(0, 2) as u8,
+                top: y_acc,
+                bottom: y_acc + h,
+            });
+            y_acc += h + 1.0;
+        }
+    }
+
+    let mut slot_ys: Vec<f32> = Vec::new();
+    if !sess.is_sub {
+        // Group top-level rows with their expanded children into atomic blocks
+        let mut blocks: Vec<(String, u8, f32, f32)> = Vec::new();
+        let mut i = 0;
+        while i < rows.len() {
+            if !rows[i].is_sub && !rows[i].is_sub_input {
+                let top = rows[i].top;
+                let mut bottom = rows[i].bottom;
+                let id = rows[i].id.clone();
+                let prio = rows[i].priority;
+                let mut j = i + 1;
+                while j < rows.len() && rows[j].is_sub {
+                    bottom = rows[j].bottom;
+                    j += 1;
+                }
+                blocks.push((id, prio, top, bottom));
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        let others: Vec<&(String, u8, f32, f32)> = blocks
+            .iter()
+            .filter(|(id, prio, _, _)| *prio == sess.priority && *id != sess.id)
+            .collect();
+        if !others.is_empty() {
+            for b in &others {
+                slot_ys.push(b.2);
+            }
+            slot_ys.push(others.last().unwrap().3);
+        }
+    } else {
+        let pid = sess.parent_id.as_deref().unwrap_or("");
+        let others: Vec<&RowSpan> = rows
+            .iter()
+            .filter(|r| {
+                !r.is_sub_input
+                    && r.is_sub
+                    && r.parent_id == pid
+                    && r.priority == sess.priority
+                    && r.id != sess.id
+            })
+            .collect();
+        if !others.is_empty() {
+            for r in &others {
+                slot_ys.push(r.top);
+            }
+            slot_ys.push(others.last().unwrap().bottom);
+        }
+    }
+
+    if slot_ys.is_empty() {
+        sess.target_slot_idx = None;
+        win.set_drag_insert_y(-100.0);
+        return;
+    }
+
+    let mut best_idx = 0usize;
+    let mut best_dist = f32::MAX;
+    for (idx, sy) in slot_ys.iter().enumerate() {
+        let d = (sy - content_y).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_idx = idx;
+        }
+    }
+    sess.target_slot_idx = Some(best_idx);
+    win.set_drag_insert_y(slot_ys[best_idx]);
+}
+
+fn finish_item_drag(
+    win: &AppWindow,
+    store: &LocalStore,
+    dock: &Rc<RefCell<DockState>>,
+    comp: &Arc<Mutex<HashSet<String>>>,
+    pin_exp: &Arc<Mutex<HashSet<String>>>,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+) {
+    let sess_opt = {
+        let mut st = dock.borrow_mut();
+        st.item_drag.take()
+    };
+    win.set_dragging_todo_id(SharedString::new());
+    win.set_drag_ghost_text(SharedString::new());
+    win.set_drag_ghost_y(-100.0);
+    win.set_drag_insert_y(-100.0);
+    win.set_drag_hover_tab_id(SharedString::new());
+
+    let Some(sess) = sess_opt else {
+        return;
+    };
+    if !sess.active {
+        return;
+    }
+
+    dock.borrow_mut().suppress_click_until = Some(Instant::now() + Duration::from_millis(180));
+
+    if let Some(target_page) = sess.target_tab_id {
+        move_todo_to_page(store, sync_tx, &sess.id, target_page.as_deref());
+        refresh_ui(win, store, dock, comp, pin_exp);
+        return;
+    }
+
+    let Some(slot_idx) = sess.target_slot_idx else {
+        return;
+    };
+    let Some(dragged) = store.get_todo(&sess.id) else {
+        return;
+    };
+    let active_pid = win.get_active_page_id().to_string();
+    let all = store.list_visible();
+
+    // Collect exact same-bucket OTHER items in current display order
+    let others: Vec<TodoItem> = if !sess.is_sub {
+        all.into_iter()
+            .filter(|t| {
+                !t.done
+                    && t.parent_id.is_none()
+                    && t.page_id.as_deref().unwrap_or("") == active_pid
+                    && t.priority == sess.priority
+                    && t.id != sess.id
+            })
+            .collect()
+    } else {
+        let pid = sess.parent_id.as_deref().unwrap_or("");
+        all.into_iter()
+            .filter(|t| {
+                !t.done
+                    && t.parent_id.as_deref() == Some(pid)
+                    && t.priority == sess.priority
+                    && t.id != sess.id
+            })
+            .collect()
+    };
+
+    let other_orders: Vec<f64> = others.iter().map(|t| t.sort_order).collect();
+    let ts = now_ms();
+    match compute_insert_sort_order(&other_orders, slot_idx) {
+        Ok(new_sort) => {
+            if (dragged.sort_order - new_sort).abs() > 1e-9 {
+                let mut updated = dragged;
+                updated.sort_order = new_sort;
+                updated.updated_at = ts.max(updated.updated_at + 1);
+                store.upsert_todo(&updated);
+                store.push_outbox(&OutboxOp::Update {
+                    id: updated.id,
+                    req: UpdateTodoRequest {
+                        sort_order: Some(new_sort),
+                        updated_at: Some(updated.updated_at),
+                        ..Default::default()
+                    },
+                });
+                let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            }
+        }
+        Err(normalized) => {
+            let mut reordered = others;
+            let insert_at = slot_idx.min(reordered.len());
+            reordered.insert(insert_at, dragged);
+            for (mut it, new_sort) in reordered.into_iter().zip(normalized.into_iter()) {
+                it.sort_order = new_sort;
+                it.updated_at = ts.max(it.updated_at + 1);
+                store.upsert_todo(&it);
+                store.push_outbox(&OutboxOp::Update {
+                    id: it.id,
+                    req: UpdateTodoRequest {
+                        sort_order: Some(new_sort),
+                        updated_at: Some(it.updated_at),
+                        ..Default::default()
+                    },
+                });
+            }
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+        }
+    }
+
+    refresh_ui(win, store, dock, comp, pin_exp);
+}
+
+fn update_tab_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>) {
+    let Some((cx, cy)) = get_cursor_pos() else {
+        return;
+    };
+    let pos = win.window().position();
+    let scale = win.window().scale_factor().max(1.0);
+    let lx = (cx - pos.x) as f32 / scale;
+
+    let mut st = dock.borrow_mut();
+    let Some(sess) = st.tab_drag.as_mut() else {
+        return;
+    };
+
+    if !sess.active {
+        let dx = (cx - sess.start_cursor.0) as f32 / scale;
+        let dy = (cy - sess.start_cursor.1) as f32 / scale;
+        if (dx * dx + dy * dy).sqrt() < DRAG_THRESHOLD_LOGICAL {
+            return;
+        }
+        sess.active = true;
+        win.set_dragging_tab_id(SharedString::from(&sess.page_id));
+    }
+
+    let tab_vx = win.get_tab_viewport_x();
+    let tab_local_x = lx - 8.0 - tab_vx;
+    let pages_model = win.get_pages();
+    let mut others: Vec<(f32, f32)> = Vec::new();
+    for i in 0..pages_model.row_count() {
+        if let Some(pg) = pages_model.row_data(i) {
+            if !pg.is_default && pg.id.as_str() != sess.page_id.as_str() {
+                others.push((pg.tab_x, pg.tab_x + pg.tab_width));
+            }
+        }
+    }
+    if others.is_empty() {
+        sess.target_idx = None;
+        win.set_tab_drop_x(-100.0);
+        return;
+    }
+
+    let mut slot_xs = Vec::with_capacity(others.len() + 1);
+    for (x0, _) in &others {
+        slot_xs.push(*x0 - 2.0);
+    }
+    slot_xs.push(others.last().unwrap().1 + 2.0);
+
+    let mut best_idx = 0usize;
+    let mut best_dist = f32::MAX;
+    for (idx, sx) in slot_xs.iter().enumerate() {
+        let d = (sx - tab_local_x).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_idx = idx;
+        }
+    }
+    sess.target_idx = Some(best_idx);
+    win.set_tab_drop_x(slot_xs[best_idx]);
+}
+
+fn finish_tab_drag(
+    win: &AppWindow,
+    store: &LocalStore,
+    dock: &Rc<RefCell<DockState>>,
+    comp: &Arc<Mutex<HashSet<String>>>,
+    pin_exp: &Arc<Mutex<HashSet<String>>>,
+    sync_tx: &tokio::sync::mpsc::UnboundedSender<SyncCommand>,
+) {
+    let sess_opt = {
+        let mut st = dock.borrow_mut();
+        st.tab_drag.take()
+    };
+    win.set_dragging_tab_id(SharedString::new());
+    win.set_tab_drop_x(-100.0);
+
+    let Some(sess) = sess_opt else {
+        return;
+    };
+    if !sess.active {
+        return;
+    }
+    dock.borrow_mut().suppress_click_until = Some(Instant::now() + Duration::from_millis(180));
+
+    let Some(slot_idx) = sess.target_idx else {
+        return;
+    };
+    let Some(dragged) = store.get_page(&sess.page_id) else {
+        return;
+    };
+    let others: Vec<PageItem> = store
+        .list_pages()
+        .into_iter()
+        .filter(|p| p.id != sess.page_id)
+        .collect();
+    let other_orders: Vec<f64> = others.iter().map(|p| p.sort_order).collect();
+    let ts = now_ms();
+    match compute_insert_sort_order(&other_orders, slot_idx) {
+        Ok(new_sort) => {
+            let mut updated = dragged;
+            updated.sort_order = new_sort;
+            updated.updated_at = ts.max(updated.updated_at + 1);
+            store.upsert_page(&updated);
+            store.push_outbox(&OutboxOp::PageUpdate {
+                id: updated.id,
+                req: UpdatePageRequest {
+                    name: None,
+                    sort_order: Some(new_sort),
+                    updated_at: Some(updated.updated_at),
+                },
+            });
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+        }
+        Err(normalized) => {
+            let mut reordered = others;
+            let insert_at = slot_idx.min(reordered.len());
+            reordered.insert(insert_at, dragged);
+            for (mut pg, new_sort) in reordered.into_iter().zip(normalized.into_iter()) {
+                pg.sort_order = new_sort;
+                pg.updated_at = ts.max(pg.updated_at + 1);
+                store.upsert_page(&pg);
+                store.push_outbox(&OutboxOp::PageUpdate {
+                    id: pg.id,
+                    req: UpdatePageRequest {
+                        name: None,
+                        sort_order: Some(new_sort),
+                        updated_at: Some(pg.updated_at),
+                    },
+                });
+            }
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+        }
+    }
+    refresh_ui(win, store, dock, comp, pin_exp);
+}
+
 fn refresh_items_only(
     app: &AppWindow,
     store: &LocalStore,
     completing: &HashSet<String>,
     pinned_expanded: &HashSet<String>,
 ) {
+    // 1. Rebuild page tabs ([默认] + custom pages)
+    let custom_pages = store.list_pages();
+    let mut ui_pages: Vec<UiPage> = Vec::with_capacity(custom_pages.len() + 1);
+    let mut cur_x = 0.0f32;
+    let def_w = estimate_tab_width("默认");
+    ui_pages.push(UiPage {
+        id: SharedString::new(),
+        name: SharedString::from("默认"),
+        is_default: true,
+        tab_x: cur_x,
+        tab_width: def_w,
+    });
+    cur_x += def_w + 4.0;
+    for p in &custom_pages {
+        let w = estimate_tab_width(&p.name);
+        ui_pages.push(UiPage {
+            id: SharedString::from(&p.id),
+            name: SharedString::from(&p.name),
+            is_default: false,
+            tab_x: cur_x,
+            tab_width: w,
+        });
+        cur_x += w + 4.0;
+    }
+    app.set_pages(ModelRc::new(VecModel::from(ui_pages)));
+    app.set_tab_strip_width(cur_x.max(44.0));
+
+    // If active page was deleted from another device, gracefully fall back to 默认 ("")
+    let mut active_page_id = app.get_active_page_id().to_string();
+    if !active_page_id.is_empty() && !custom_pages.iter().any(|p| p.id == active_page_id) {
+        active_page_id.clear();
+        app.set_active_page_id(SharedString::new());
+        store.set_meta("active_page_id", "");
+    }
+
     let items = store.list_visible();
 
-    // Index parent titles & children counts across all non-deleted items
+    // Index parent titles & parent pages across all non-deleted items
     let mut parent_titles: HashMap<String, String> = HashMap::new();
+    let mut parent_pages: HashMap<String, String> = HashMap::new();
     let mut sub_counts: HashMap<String, (i32, i32)> = HashMap::new();
     let mut active_children: HashMap<String, Vec<TodoItem>> = HashMap::new();
     let mut top_active: Vec<TodoItem> = Vec::new();
@@ -1657,10 +2755,22 @@ fn refresh_items_only(
     for t in &items {
         if t.parent_id.is_none() {
             parent_titles.insert(t.id.clone(), format_preview(&t.title));
+            parent_pages.insert(t.id.clone(), t.page_id.clone().unwrap_or_default());
         }
     }
 
     for t in items {
+        let effective_page = if let Some(pid) = &t.parent_id {
+            parent_pages
+                .get(pid)
+                .cloned()
+                .unwrap_or_else(|| t.page_id.clone().unwrap_or_default())
+        } else {
+            t.page_id.clone().unwrap_or_default()
+        };
+        if effective_page != active_page_id {
+            continue;
+        }
         if let Some(pid) = &t.parent_id {
             let e = sub_counts.entry(pid.clone()).or_insert((0, 0));
             e.1 += 1;
@@ -1886,8 +2996,15 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
                 }
             }
         }
-        let raw = 76.0 + active_n * 33.0 + edit_extra + fold_h + comp_h;
-        raw.clamp(98.0, auto_max_h)
+        let raw = 104.0 + active_n * 33.0 + edit_extra + fold_h + comp_h;
+        raw.clamp(126.0, auto_max_h)
+    };
+    let h_logical = if app.get_todo_menu_open() || app.get_delete_page_confirm_open() {
+        h_logical.max(244.0)
+    } else if app.get_tab_menu_open() {
+        h_logical.max(144.0)
+    } else {
+        h_logical
     };
 
     let w_phys = (st.width_logical * scale).round() as u32;

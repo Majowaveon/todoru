@@ -23,7 +23,9 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
@@ -45,8 +47,12 @@ class FloatingEdgeService : Service() {
     private var cardView: View? = null
     private var cardParams: WindowManager.LayoutParams? = null
     private var cardAdapter: OverlayAdapter? = null
+    private var overlayPopupLayer: FrameLayout? = null
+    private var overlayTabController: TodoruUiHelper.TabStripController? = null
+    private var overlayDragController: TodoruUiHelper.TodoDragController? = null
     private var expanded = false
     private var expandedParentId: String? = null
+    private var activePageId: String = ""
     private var dockRight = true
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -229,15 +235,120 @@ class FloatingEdgeService : Service() {
 
         val card = LayoutInflater.from(this).inflate(R.layout.overlay_edge_card, null)
         val listView = card.findViewById<ListView>(R.id.overlay_list)
+        val listFrame = card.findViewById<FrameLayout>(R.id.overlay_list_frame)
+        val tabsContainer = card.findViewById<LinearLayout>(R.id.overlay_tabs_container)
+        val addPageBtn = card.findViewById<TextView>(R.id.btn_overlay_add_page)
+        val popupLayer = card.findViewById<FrameLayout>(R.id.overlay_popup_layer)
         val input = card.findViewById<EditText>(R.id.overlay_input)
         val collapseBtn = card.findViewById<TextView>(R.id.btn_overlay_collapse)
         val dragStrip = card.findViewById<View>(R.id.overlay_open_app)
 
+        overlayPopupLayer = popupLayer
         collapseBtn.text = if (dockRight) "›" else "‹"
+        activePageId = store.activePageId()
 
         val adapter = OverlayAdapter()
         cardAdapter = adapter
         listView.adapter = adapter
+
+        addPageBtn.background = TodoruUiHelper.roundedBg("#12FFFFFF", dp(5).toFloat(), "#22FFFFFF", dp(1))
+        addPageBtn.setOnClickListener {
+            TodoruUiHelper.showTextInputOverlay(
+                ctx = this,
+                popupLayer = popupLayer,
+                titleText = "新建分页",
+                hintText = "例如：工作",
+                confirmLabel = "创建"
+            ) { name ->
+                val created = store.createPageLocal(name)
+                if (created != null) {
+                    activePageId = created.id
+                    store.setActivePageId(activePageId)
+                    expandedParentId = null
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+            }
+        }
+
+        val tabCtrl = TodoruUiHelper.TabStripController(
+            ctx = this,
+            tabContainer = tabsContainer,
+            onSelectPage = { pid ->
+                if (activePageId != pid) {
+                    activePageId = pid
+                    store.setActivePageId(pid)
+                    expandedParentId = null
+                    refreshOverlayRows()
+                }
+            },
+            onOpenTabMenu = { page ->
+                TodoruUiHelper.showTabMenuOverlay(
+                    ctx = this,
+                    popupLayer = popupLayer,
+                    page = page,
+                    onRename = {
+                        TodoruUiHelper.showTextInputOverlay(
+                            ctx = this,
+                            popupLayer = popupLayer,
+                            titleText = "重命名分页",
+                            hintText = "输入新名称",
+                            initialText = page.name,
+                            confirmLabel = "保存"
+                        ) { newName ->
+                            store.renamePageLocal(page.id, newName)
+                            refreshOverlayRows()
+                            triggerSync(forceFull = false)
+                        }
+                    },
+                    onDelete = {
+                        val cnt = store.pageTodoCount(page.id)
+                        TodoruUiHelper.showDeletePageConfirmOverlay(
+                            ctx = this,
+                            popupLayer = popupLayer,
+                            page = page,
+                            todoCount = cnt
+                        ) { deleteTodos ->
+                            store.deletePageLocal(page.id, deleteTodos)
+                            if (activePageId == page.id) {
+                                activePageId = ""
+                                store.setActivePageId("")
+                            }
+                            refreshOverlayRows()
+                            triggerSync(forceFull = false)
+                        }
+                    }
+                )
+            },
+            onReorderPage = { pageId, targetIdx ->
+                store.reorderPageLocal(pageId, targetIdx)
+                refreshOverlayRows()
+                triggerSync(forceFull = false)
+            }
+        )
+        overlayTabController = tabCtrl
+
+        overlayDragController = TodoruUiHelper.TodoDragController(
+            ctx = this,
+            listView = listView,
+            listFrame = listFrame,
+            tabController = tabCtrl,
+            getRows = { adapter.currentDragRows() },
+            getActivePageId = { activePageId },
+            onMoveToPage = { todoId, targetPageId ->
+                if (store.moveTodoToPageLocal(todoId, targetPageId.takeIf { it.isNotEmpty() })) {
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+            },
+            onReorder = { todoId, targetSlotIdx ->
+                if (store.reorderTodoLocal(todoId, activePageId, targetSlotIdx)) {
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+            }
+        )
+
         refreshOverlayRows()
 
         collapseBtn.setOnClickListener { collapseCard() }
@@ -315,7 +426,11 @@ class FloatingEdgeService : Service() {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 val text = input.text?.toString()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
-                    store.createLocal(text, parentId = expandedParentId)
+                    store.createLocal(
+                        text,
+                        parentId = expandedParentId,
+                        pageId = activePageId.takeIf { it.isNotEmpty() }
+                    )
                     input.setText("")
                     refreshOverlayRows()
                     triggerSync(forceFull = false)
@@ -353,6 +468,9 @@ class FloatingEdgeService : Service() {
         cardView = null
         cardParams = null
         cardAdapter = null
+        overlayPopupLayer = null
+        overlayTabController = null
+        overlayDragController = null
         pillView?.visibility = View.VISIBLE
     }
 
@@ -382,16 +500,38 @@ class FloatingEdgeService : Service() {
         val isSub: Boolean = false,
         val subDone: Int = 0,
         val subTotal: Int = 0,
-        val expanded: Boolean = false
+        val expanded: Boolean = false,
+        val pinExpanded: Boolean = false
     )
 
     private fun refreshOverlayRows() {
+        val pages = store.listPages()
+        activePageId = store.activePageId()
+        if (activePageId.isNotEmpty() && pages.none { it.id == activePageId }) {
+            activePageId = ""
+            store.setActivePageId("")
+        }
+        overlayTabController?.render(pages, activePageId)
+
         val all = store.listAllNonDeleted()
+        val parentPages = HashMap<String, String>()
         val counts = HashMap<String, Pair<Int, Int>>()
         val activeKids = HashMap<String, MutableList<TodoItem>>()
         val topActive = mutableListOf<TodoItem>()
         for (t in all) {
+            if (t.parentId == null) {
+                parentPages[t.id] = t.pageId.orEmpty()
+            }
+        }
+        for (t in all) {
             val pid = t.parentId
+            val effectivePage = if (pid != null) {
+                parentPages[pid] ?: t.pageId.orEmpty()
+            } else {
+                t.pageId.orEmpty()
+            }
+            if (effectivePage != activePageId) continue
+
             if (pid != null) {
                 val prev = counts[pid] ?: (0 to 0)
                 counts[pid] = (prev.first + if (t.done) 1 else 0) to (prev.second + 1)
@@ -411,7 +551,16 @@ class FloatingEdgeService : Service() {
             val isSelectedExp = expandedParentId == p.id
             val isExp = isPinExp || isSelectedExp
             if (isSelectedExp) expandedExists = true
-            rows.add(OverlayRow(p, isSub = false, subDone = c.first, subTotal = c.second, expanded = isExp))
+            rows.add(
+                OverlayRow(
+                    item = p,
+                    isSub = false,
+                    subDone = c.first,
+                    subTotal = c.second,
+                    expanded = isExp,
+                    pinExpanded = isPinExp
+                )
+            )
             if (isExp) {
                 activeKids[p.id]?.forEach { kid ->
                     rows.add(OverlayRow(kid, isSub = true))
@@ -424,12 +573,79 @@ class FloatingEdgeService : Service() {
         cardAdapter?.submit(rows)
     }
 
+    private fun showOverlayRowMenu(row: OverlayRow) {
+        val popupLayer = overlayPopupLayer ?: return
+        val item = row.item
+        val targetParentId = if (row.isSub) (item.parentId ?: item.id) else item.id
+        TodoruUiHelper.showUnifiedTodoMenu(
+            ctx = this,
+            popupLayer = popupLayer,
+            item = item,
+            isSub = row.isSub,
+            subTotal = row.subTotal,
+            pinExpanded = row.pinExpanded,
+            pages = store.listPages(),
+            onSetPriority = { p ->
+                store.setPriorityLocal(item.id, p)
+                refreshOverlayRows()
+                triggerSync(forceFull = false)
+            },
+            onToggleArchive = {
+                store.toggleDoneLocal(item.id)
+                refreshOverlayRows()
+                triggerSync(forceFull = false)
+            },
+            onTogglePinExpand = {
+                val nowPinned = store.togglePinnedExpanded(item.id)
+                if (!nowPinned && expandedParentId == item.id) {
+                    expandedParentId = null
+                }
+                refreshOverlayRows()
+            },
+            onAddSub = {
+                TodoruUiHelper.showTextInputOverlay(
+                    ctx = this,
+                    popupLayer = popupLayer,
+                    titleText = "添加子待办",
+                    hintText = "输入子待办内容",
+                    confirmLabel = "添加"
+                ) { text ->
+                    store.createLocal(text, parentId = targetParentId)
+                    expandedParentId = targetParentId
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+            },
+            onMoveToPage = { targetPid ->
+                if (store.moveTodoToPageLocal(item.id, targetPid.takeIf { it.isNotEmpty() })) {
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+            },
+            onDelete = {
+                store.deleteLocal(item.id)
+                refreshOverlayRows()
+                triggerSync(forceFull = false)
+            }
+        )
+    }
+
     private inner class OverlayAdapter : BaseAdapter() {
         private var rows: List<OverlayRow> = emptyList()
 
         fun submit(next: List<OverlayRow>) {
             rows = next
             notifyDataSetChanged()
+        }
+
+        fun currentDragRows(): List<TodoruUiHelper.DragRowInfo?> = rows.map { r ->
+            TodoruUiHelper.DragRowInfo(
+                id = r.item.id,
+                parentId = r.item.parentId,
+                isSub = r.isSub,
+                priority = r.item.priority,
+                done = r.item.done
+            )
         }
 
         override fun getCount(): Int = rows.size
@@ -491,19 +707,45 @@ class FloatingEdgeService : Service() {
             }
             check.setOnClickListener { commitArchive() }
 
-            // Swipe left/right to archive; tap parent with children to expand/collapse
+            // Swipe left/right -> unified context menu; long-press drag -> priority-constrained reorder / drag-to-tab
+            val dragInfo = TodoruUiHelper.DragRowInfo(
+                id = item.id,
+                parentId = item.parentId,
+                isSub = row.isSub,
+                priority = item.priority,
+                done = item.done
+            )
             SwipeTodoTouchHelper.attach(
                 view = view,
-                thresholdPx = dp(68).toFloat(),
-                onSwipeCommit = commitArchive,
-                onTap = if (!row.isSub && row.subTotal > 0) {
-                    {
-                        expandedParentId = if (expandedParentId == item.id) null else item.id
-                        refreshOverlayRows()
+                thresholdPx = dp(46).toFloat(),
+                onSwipeMenu = { showOverlayRowMenu(row) },
+                onTap = {
+                    if (!row.isSub && row.subTotal > 0) {
+                        if (!row.pinExpanded) {
+                            expandedParentId = if (expandedParentId == item.id) null else item.id
+                            refreshOverlayRows()
+                        }
+                    } else {
+                        overlayPopupLayer?.let { layer ->
+                            TodoruUiHelper.showTextInputOverlay(
+                                ctx = this@FloatingEdgeService,
+                                popupLayer = layer,
+                                titleText = "编辑待办",
+                                hintText = "待办内容",
+                                initialText = item.title,
+                                multiline = true,
+                                confirmLabel = "保存"
+                            ) { updated ->
+                                store.updateTitleLocal(item.id, updated)
+                                refreshOverlayRows()
+                                triggerSync(forceFull = false)
+                            }
+                        }
                     }
-                } else {
-                    null
-                }
+                },
+                onDragStart = { overlayDragController?.start(dragInfo) },
+                onDragMove = { rx, ry -> overlayDragController?.move(rx, ry) },
+                onDragEnd = { _, _, cancelled -> overlayDragController?.end(cancelled) }
             )
             return view
         }

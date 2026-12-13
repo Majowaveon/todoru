@@ -5,10 +5,10 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
 use todoru_core::{
-    BUILD_VERSION, ClientConfig, ConnectionUri, CreateTodoRequest, DEFAULT_PROXY_URL, GITHUB_REPO,
-    SyncResponse, TodoItem, UpdateTodoRequest, UserProfile, clamp_priority, is_newer_version,
-    lookup_checksum, normalize_server_url, now_ms, parse_priority_prefix,
-    parse_release_tag_from_location,
+    BUILD_VERSION, ClientConfig, ConnectionUri, CreatePageRequest, CreateTodoRequest,
+    DEFAULT_PROXY_URL, GITHUB_REPO, PageItem, SyncResponse, TodoItem, UpdatePageRequest,
+    UpdateTodoRequest, UserProfile, clamp_priority, is_newer_version, lookup_checksum,
+    normalize_server_url, now_ms, parse_priority_prefix, parse_release_tag_from_location,
 };
 
 #[derive(Debug, Parser)]
@@ -46,6 +46,15 @@ enum Command {
         /// Include completed todos
         #[arg(short, long)]
         all: bool,
+        /// Optional page name (or "默认"/"default") to filter by
+        #[arg(long)]
+        page: Option<String>,
+    },
+    /// Manage pages/tabs (list, add, rename, delete)
+    #[command(alias = "pages")]
+    Page {
+        #[command(subcommand)]
+        action: Option<PageAction>,
     },
     /// Add a new todo (prefix with ! for high or !! for urgent)
     #[command(alias = "a")]
@@ -59,6 +68,9 @@ enum Command {
         /// Optional parent todo index (from `todoru list`) or UUID to add as a sub-todo
         #[arg(short = 'P', long)]
         parent: Option<String>,
+        /// Optional page name (or UUID)
+        #[arg(long)]
+        page: Option<String>,
     },
     /// Mark a todo as done (or undone with --undo)
     #[command(alias = "d")]
@@ -68,13 +80,16 @@ enum Command {
         #[arg(long)]
         undo: bool,
     },
-    /// Edit a todo's title or priority
+    /// Edit a todo's title, priority, or page
     Edit {
         /// Short index from `todoru list` or full todo UUID
         target: String,
         title: Vec<String>,
         #[arg(short, long)]
         priority: Option<u8>,
+        /// Move top-level todo to another page (name, UUID, or "默认"/"default")
+        #[arg(long)]
+        page: Option<String>,
     },
     /// Delete a todo
     #[command(alias = "rm")]
@@ -95,6 +110,24 @@ enum Command {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum PageAction {
+    /// List pages
+    #[command(alias = "ls")]
+    List,
+    /// Create a new page
+    Add { name: String },
+    /// Rename an existing page
+    Rename { target: String, name: String },
+    /// Delete a page (default moves todos to 默认; pass --delete-todos to delete them too)
+    #[command(alias = "rm")]
+    Delete {
+        target: String,
+        #[arg(long)]
+        delete_todos: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -106,7 +139,10 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let json = cli.json;
-    match cli.command.unwrap_or(Command::List { all: false }) {
+    match cli.command.unwrap_or(Command::List {
+        all: false,
+        page: None,
+    }) {
         Command::Login {
             uri,
             server,
@@ -182,14 +218,28 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", cfg.connection_uri());
             }
         }
-        Command::List { all } => {
+        Command::List { all, page } => {
             let cfg = load_cfg()?;
             let client = build_client(&cfg)?;
             let sync = fetch_todos(&client, &cfg).await?;
+            let page_filter: Option<Option<String>> = match page {
+                Some(ref p) => Some(resolve_page_ref(&sync.pages, p)?),
+                None => None,
+            };
+            let page_names: std::collections::HashMap<String, String> = sync
+                .pages
+                .iter()
+                .filter(|p| !p.deleted)
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
             let all_non_deleted: Vec<TodoItem> = sync
                 .items
                 .into_iter()
                 .filter(|t| !t.deleted)
+                .filter(|t| match &page_filter {
+                    Some(target_pid) => &t.page_id == target_pid,
+                    None => true,
+                })
                 .collect();
 
             // Count children per parent (done, total) across all non-deleted items
@@ -258,15 +308,110 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         String::new()
                     };
+                    let page_tag = if !*is_sub && page_filter.is_none() {
+                        item.page_id
+                            .as_ref()
+                            .and_then(|pid| page_names.get(pid))
+                            .map(|name| format!(" ({name})"))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     println!(
-                        "{:>2}. {}[{}] {}{}{}",
+                        "{:>2}. {}[{}] {}{}{}{}",
                         i + 1,
                         indent,
                         check,
                         prio,
                         item.title,
-                        progress
+                        progress,
+                        page_tag
                     );
+                }
+            }
+        }
+        Command::Page { action } => {
+            let cfg = load_cfg()?;
+            let client = build_client(&cfg)?;
+            match action.unwrap_or(PageAction::List) {
+                PageAction::List => {
+                    let sync = fetch_todos(&client, &cfg).await?;
+                    let pages: Vec<PageItem> =
+                        sync.pages.into_iter().filter(|p| !p.deleted).collect();
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&pages)?);
+                    } else {
+                        println!(" 0. 默认 (built-in)");
+                        for (i, p) in pages.iter().enumerate() {
+                            println!("{:>2}. {} ({})", i + 1, p.name, p.id);
+                        }
+                    }
+                }
+                PageAction::Add { name } => {
+                    let req = CreatePageRequest {
+                        id: None,
+                        name,
+                        sort_order: None,
+                        updated_at: Some(now_ms()),
+                    };
+                    let page: PageItem = send_json(
+                        client
+                            .post(format!("{}/api/pages", cfg.server_url))
+                            .bearer_auth(&cfg.token)
+                            .json(&req),
+                    )
+                    .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&page)?);
+                    } else {
+                        println!("+ page {} ({})", page.name, page.id);
+                    }
+                }
+                PageAction::Rename { target, name } => {
+                    let sync = fetch_todos(&client, &cfg).await?;
+                    let pid = resolve_page_ref(&sync.pages, &target)?
+                        .ok_or("cannot rename built-in 默认 page")?;
+                    let req = UpdatePageRequest {
+                        name: Some(name),
+                        sort_order: None,
+                        updated_at: Some(now_ms()),
+                    };
+                    let page: PageItem = send_json(
+                        client
+                            .patch(format!("{}/api/pages/{pid}", cfg.server_url))
+                            .bearer_auth(&cfg.token)
+                            .json(&req),
+                    )
+                    .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&page)?);
+                    } else {
+                        println!("~ page {} ({})", page.name, page.id);
+                    }
+                }
+                PageAction::Delete {
+                    target,
+                    delete_todos,
+                } => {
+                    let sync = fetch_todos(&client, &cfg).await?;
+                    let pid = resolve_page_ref(&sync.pages, &target)?
+                        .ok_or("cannot delete built-in 默认 page")?;
+                    let mode = if delete_todos {
+                        "delete_todos"
+                    } else {
+                        "move_to_default"
+                    };
+                    let resp: serde_json::Value = send_json(
+                        client
+                            .delete(format!("{}/api/pages/{pid}?mode={mode}", cfg.server_url))
+                            .bearer_auth(&cfg.token),
+                    )
+                    .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&resp)?);
+                    } else {
+                        println!("- page {pid} ({mode})");
+                    }
                 }
             }
         }
@@ -274,11 +419,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             title,
             priority,
             parent,
+            page,
         } => {
             let cfg = load_cfg()?;
             let client = build_client(&cfg)?;
             let parent_id = match parent {
                 Some(p) => Some(resolve_target(&client, &cfg, &p).await?),
+                None => None,
+            };
+            let page_id = match page {
+                Some(ref p) => {
+                    let sync = fetch_todos(&client, &cfg).await?;
+                    resolve_page_ref(&sync.pages, p)?
+                }
                 None => None,
             };
             let raw = title.join(" ");
@@ -290,6 +443,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 priority: final_prio,
                 sort_order: None,
                 parent_id,
+                page_id,
                 updated_at: Some(now_ms()),
             };
             let item: TodoItem = send_json(
@@ -334,6 +488,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             target,
             title,
             priority,
+            page,
         } => {
             let cfg = load_cfg()?;
             let client = build_client(&cfg)?;
@@ -343,12 +498,20 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Some(title.join(" "))
             };
-            if new_title.is_none() && priority.is_none() {
-                return Err("provide a new title or --priority".into());
+            let new_page = match page {
+                Some(ref p) => {
+                    let sync = fetch_todos(&client, &cfg).await?;
+                    Some(resolve_page_ref(&sync.pages, p)?)
+                }
+                None => None,
+            };
+            if new_title.is_none() && priority.is_none() && new_page.is_none() {
+                return Err("provide a new title, --priority, or --page".into());
             }
             let req = UpdateTodoRequest {
                 title: new_title,
                 priority: priority.map(clamp_priority),
+                page_id: new_page,
                 updated_at: Some(now_ms()),
                 ..Default::default()
             };
@@ -655,6 +818,23 @@ fn save_index_cache(items: &[TodoItem]) {
     if let Ok(json) = serde_json::to_string(&ids) {
         let _ = std::fs::write(index_cache_path(), json);
     }
+}
+
+fn resolve_page_ref(
+    pages: &[PageItem],
+    raw: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "默认" || trimmed.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if let Some(p) = pages
+        .iter()
+        .find(|p| !p.deleted && (p.id == trimmed || p.name == trimmed))
+    {
+        return Ok(Some(p.id.clone()));
+    }
+    Err(format!("page not found: {trimmed}").into())
 }
 
 async fn resolve_target(
