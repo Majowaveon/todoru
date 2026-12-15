@@ -291,6 +291,8 @@ export component AppWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: transparent;
+    min-width: 26px;
+    min-height: 96px;
     default-font-family: "Microsoft YaHei UI";
     title: "todoru";
 
@@ -336,11 +338,11 @@ export component AppWindow inherits Window {
             height: 100%;
             background: transparent;
 
-            // Clipped D-shaped rounded ear flush against screen edge
+            // Clipped 26px D-shaped rounded ear anchored strictly to the docked screen edge
             Rectangle {
-                x: 0px;
+                x: root.dock-right ? max(0px, parent.width - 26px) : 0px;
                 y: (parent.height - self.height) / 2;
-                width: parent.width;
+                width: min(26px, parent.width);
                 height: 92px;
                 clip: true;
                 background: transparent;
@@ -381,13 +383,13 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                     }
                 }
-            }
 
-            capsule-touch := TouchArea {
-                width: 100%;
-                height: 100%;
-                mouse-cursor: pointer;
-                clicked => { root.capsule-clicked(); }
+                capsule-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.capsule-clicked(); }
+                }
             }
         }
 

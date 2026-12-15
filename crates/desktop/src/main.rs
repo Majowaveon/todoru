@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dock;
 mod platform;
 mod store;
 mod sync;
 mod updater;
 
+use crate::dock::{
+    DEFAULT_W, DockEdge, INNER_HOVER_OPEN_MS, LEAVE_CLOSE_MS, MAX_W, MIN_H, MIN_W,
+    OUTER_HOVER_OPEN_MS, compute_drag_snap, compute_tucked_window_rect, docked_monitor,
+    is_cursor_in_expanded_keep_zone, is_cursor_in_tucked_trigger, is_inner_dock_edge,
+};
 use crate::platform::{
-    WorkArea, acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard,
-    get_cursor_pos, get_primary_work_area, is_autostart_enabled, is_lbutton_down,
-    is_outer_left_edge, is_outer_right_edge, is_window_foreground, list_monitors, monitor_at_point,
-    set_autostart_enabled,
+    acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos,
+    get_primary_work_area, is_autostart_enabled, is_lbutton_down, is_window_foreground,
+    list_monitors, monitor_at_point, set_autostart_enabled,
 };
 use crate::store::{LocalStore, OutboxOp};
 use crate::sync::{SyncCommand, SyncStatus, spawn_sync_worker};
@@ -39,49 +44,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEv
 
 slint::include_modules!();
 
-const TUCKED_W: f32 = 26.0;
-const TUCKED_H: f32 = 96.0;
-const DEFAULT_W: f32 = 288.0;
-const MIN_W: f32 = 220.0;
-const MAX_W: f32 = 640.0;
-const MIN_H: f32 = 120.0;
-/// Outer monitor edge snap range (logical px).
-const OUTER_SNAP_LOGICAL: f32 = 42.0;
-/// Shared dual-monitor middle seam snap range (before seam) & break-through distance (past seam).
-const INNER_SNAP_LOGICAL: f32 = 26.0;
-const INNER_BREAKTHROUGH_LOGICAL: f32 = 36.0;
-const OUTER_HOVER_OPEN_MS: u64 = 120;
-const INNER_HOVER_OPEN_MS: u64 = 220;
-const LEAVE_CLOSE_MS: u64 = 350;
 const TAB_BAR_TOP_LOGICAL: f32 = 30.0;
 const TAB_BAR_BOTTOM_LOGICAL: f32 = 58.0;
 const LIST_TOP_LOGICAL: f32 = 61.0;
 const DRAG_THRESHOLD_LOGICAL: f32 = 6.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DockEdge {
-    None,
-    Left,
-    Right,
-}
-
-impl DockEdge {
-    fn as_str(self) -> &'static str {
-        match self {
-            DockEdge::None => "none",
-            DockEdge::Left => "left",
-            DockEdge::Right => "right",
-        }
-    }
-
-    fn from_str(s: &str) -> Self {
-        match s {
-            "left" => DockEdge::Left,
-            "right" => DockEdge::Right,
-            _ => DockEdge::None,
-        }
-    }
-}
 
 #[derive(Debug)]
 struct DragSession {
@@ -517,31 +483,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let pos = win.window().position();
         let sz = win.window().size();
+        let scale = win.window().scale_factor().max(1.0);
         let mut st = dock_poll.borrow_mut();
 
+        if st.edge == DockEdge::None {
+            st.hover_since = None;
+            st.leave_since = None;
+            return;
+        }
+
+        let monitors = list_monitors();
+        let expanded_w_phys = (st.width_logical * scale).round() as i32;
+        let mon = docked_monitor(st.win_x_phys, st.win_y_phys, expanded_w_phys, &monitors);
+        let is_inner = is_inner_dock_edge(mon, st.edge, &monitors);
+
         if st.tucked {
-            let monitors = list_monitors();
-            let mon = monitor_at_point(
-                pos.x + (sz.width as i32) / 2,
-                pos.y + (sz.height as i32) / 2,
-                &monitors,
+            let (expected_x, tab_y, _, _) = compute_tucked_window_rect(
+                mon,
+                st.edge,
+                st.win_y_phys,
+                scale,
+                Some(sz.width),
             );
-            let is_inner = match st.edge {
-                DockEdge::Right => !is_outer_right_edge(mon, &monitors),
-                DockEdge::Left => !is_outer_left_edge(mon, &monitors),
-                DockEdge::None => false,
-            };
-            // On internal dual-monitor seams, keep hit-zone strictly on the docked monitor's side
-            // and use a slightly longer 220ms hover delay so fast cross-screen cursor sweeps never misfire.
-            let (edge_left, edge_right) = if st.edge == DockEdge::Right {
-                (pos.x - if is_inner { 2 } else { 8 }, mon.right())
-            } else {
-                (mon.left, pos.x + sz.width as i32 + if is_inner { 2 } else { 8 })
-            };
-            let inside = cx >= edge_left
-                && cx <= edge_right
-                && cy >= pos.y - 4
-                && cy <= pos.y + sz.height as i32 + 4;
+            // Keep tucked window flush against the docked edge even if WM_SIZE settled asynchronously
+            if pos.x != expected_x || pos.y != tab_y {
+                win.window()
+                    .set_position(PhysicalPosition::new(expected_x, tab_y));
+            }
+            let inside =
+                is_cursor_in_tucked_trigger(cx, cy, mon, st.edge, tab_y, scale, is_inner);
             let open_delay = if is_inner {
                 INNER_HOVER_OPEN_MS
             } else {
@@ -568,17 +538,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        // Expanded: ONLY auto-tuck if magnetically snapped to an outer Left or Right edge!
-        if st.edge == DockEdge::None {
-            st.leave_since = None;
-            return;
-        }
-
-        let pad = 10;
-        let inside = cx >= pos.x - pad
-            && cx <= pos.x + sz.width as i32 + pad
-            && cy >= pos.y - pad
-            && cy <= pos.y + sz.height as i32 + pad;
+        let inside = is_cursor_in_expanded_keep_zone(
+            cx,
+            cy,
+            pos.x,
+            pos.y,
+            sz.width as i32,
+            sz.height as i32,
+            mon,
+            st.edge,
+            is_inner,
+            scale,
+        );
 
         if inside {
             st.startup_hold = false;
@@ -1401,12 +1372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let monitors = list_monitors();
-            let mon = monitor_at_point(cx, cy, &monitors);
             let scale = win.window().scale_factor().max(1.0);
-            let outer_snap_px = (OUTER_SNAP_LOGICAL * scale).round() as i32;
-            let inner_snap_px = (INNER_SNAP_LOGICAL * scale).round() as i32;
-            let inner_break_px = (INNER_BREAKTHROUGH_LOGICAL * scale).round() as i32;
-            let margin_px = (6.0 * scale).round() as i32;
             let cur_sz = win.window().size();
             let win_w = cur_sz.width as i32;
             let win_h = cur_sz.height as i32;
@@ -1417,51 +1383,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let raw_x = sess.start_win_x + (cx - sess.start_cursor.0);
             let raw_y = sess.start_win_y + (cy - sess.start_cursor.1);
-            let raw_right = raw_x + win_w;
 
-            let clamped_y = raw_y.clamp(
-                mon.top + 4,
-                (mon.bottom() - win_h - 4).max(mon.top + 4),
-            );
-
-            let outer_left = is_outer_left_edge(mon, &monitors);
-            let outer_right = is_outer_right_edge(mon, &monitors);
-
-            // Outer edges: generous 42px snap + hard boundary clamp.
-            // Inner dual-monitor seams: gentle 26px snap with 36px break-through so you can
-            // BOTH dock/fold on the middle seam AND drag smoothly into the other monitor!
-            let dist_from_left = raw_x - mon.left;
-            let dist_from_right = mon.right() - raw_right;
-
-            let snap_left = if outer_left {
-                dist_from_left <= outer_snap_px
-            } else {
-                dist_from_left <= inner_snap_px && dist_from_left >= -inner_break_px
-            };
-
-            let snap_right = if outer_right {
-                dist_from_right <= outer_snap_px
-            } else {
-                dist_from_right <= inner_snap_px && dist_from_right >= -inner_break_px
-            };
-
-            let (final_x, next_edge) = if snap_left {
-                (mon.left + margin_px, DockEdge::Left)
-            } else if snap_right {
-                (
-                    (mon.right() - win_w - margin_px).max(mon.left + margin_px),
-                    DockEdge::Right,
-                )
-            } else {
-                let mut x = raw_x;
-                if outer_left && x < mon.left + margin_px {
-                    x = mon.left + margin_px;
-                }
-                if outer_right && x + win_w > mon.right() - margin_px {
-                    x = mon.right() - win_w - margin_px;
-                }
-                (x, DockEdge::None)
-            };
+            let (final_x, clamped_y, next_edge) =
+                compute_drag_snap(raw_x, raw_y, win_w, win_h, cx, cy, scale, &monitors);
 
             st.win_x_phys = final_x;
             st.win_y_phys = clamped_y;
@@ -3008,32 +2932,34 @@ fn refresh_ui(
     apply_window_geometry(app, dock);
 }
 
-fn current_monitor(st: &DockState) -> WorkArea {
-    let monitors = list_monitors();
-    monitor_at_point(st.win_x_phys, st.win_y_phys, &monitors)
-}
-
 fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let scale = app.window().scale_factor().max(1.0);
+    let monitors = list_monitors();
     let mut st = dock.borrow_mut();
-    let mon = current_monitor(&st);
+    let expanded_w_phys = (st.width_logical * scale).round() as i32;
+    let mon = docked_monitor(st.win_x_phys, st.win_y_phys, expanded_w_phys, &monitors);
 
     if st.tucked && st.edge != DockEdge::None {
-        let w_phys = (TUCKED_W * scale).round() as u32;
-        let h_phys = (TUCKED_H * scale).round() as u32;
-        let x_phys = if st.edge == DockEdge::Right {
-            mon.right() - w_phys as i32
-        } else {
-            mon.left
-        };
-        let y_phys = st.win_y_phys.clamp(
-            mon.top + 12,
-            (mon.bottom() - h_phys as i32 - 12).max(mon.top + 12),
-        );
+        let edge = st.edge;
+        let win_y = st.win_y_phys;
+        let (_, _, target_w, target_h) =
+            compute_tucked_window_rect(mon, edge, win_y, scale, None);
         drop(st);
-        app.window().set_size(PhysicalSize::new(w_phys, h_phys));
-        app.window()
-            .set_position(PhysicalPosition::new(x_phys, y_phys));
+
+        let cur_sz = app.window().size();
+        if cur_sz.width != target_w || cur_sz.height != target_h {
+            app.window().set_size(PhysicalSize::new(target_w, target_h));
+        }
+        // Read back actual OS window width in case Windows enforces a minimum width,
+        // ensuring ZERO pixels ever spill across an inner dual-monitor seam.
+        let actual_w = app.window().size().width.max(target_w);
+        let (x_phys, y_phys, _, _) =
+            compute_tucked_window_rect(mon, edge, win_y, scale, Some(actual_w));
+        let cur_pos = app.window().position();
+        if cur_pos.x != x_phys || cur_pos.y != y_phys {
+            app.window()
+                .set_position(PhysicalPosition::new(x_phys, y_phys));
+        }
         return;
     }
 

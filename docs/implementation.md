@@ -12,9 +12,14 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 - **Pitfall**: Before `app.run()` displays the window, `window.scale_factor()` returns `1.0`, causing right-docked windows to spawn half off-screen once Windows applies `125%`/`150%` DPI scaling.
 - **Rule**: Always compute window bounds in **physical pixels** (`PhysicalPosition` / `PhysicalSize`), re-run `apply_window_geometry` in the post-init timer (`80ms`), and re-apply whenever `scale_factor()` changes in the poll loop.
 
-### Multi-Monitor Dragging & Break-Through Middle-Seam Snap
-- **Pitfall**: Hard clamping against `SPI_GETWORKAREA` locks the window to the primary monitor and creates an invisible wall between dual monitors.
-- **Rule**: Enumerate all screens via `EnumDisplayMonitors` (`platform::list_monitors()`). Outer edges use a `42px` snap with hard clamping; inner shared seams use a `26px` snap with a `36px` break-through distance so dragging past the seam smoothly crosses monitors, plus a `220ms` hover delay on inner seams to avoid misfires during fast cursor sweeps.
+### Multi-Monitor Dragging, Inner-Seam Hover & Windows `SM_CXMINTRACK` Guardrail (`crates/desktop/src/dock.rs`)
+- **Pitfall 1**: Hard clamping against `SPI_GETWORKAREA` locks the window to the primary monitor and creates an invisible wall between dual monitors.
+- **Pitfall 2**: Without `min-width: 26px; min-height: 96px;` on `AppWindow`, `winit`'s `WM_GETMINMAXINFO` leaves Windows's default `SM_CXMINTRACK` (`~136–204px`) intact, causing a tucked right-docked tab on the left monitor to spill onto the right monitor, flip `monitor_at_point()` to the right monitor, stretch `edge_right` across the entire right screen, and trigger an infinite expand/close loop whenever cursor Y matches the tab.
+- **Rule**:
+  - Keep all multi-monitor snap, tucked rect, and hover/leave hit-zone math centralized and unit-tested in `crates/desktop/src/dock.rs`.
+  - Keep `min-width: 26px; min-height: 96px;` on `AppWindow` AND anchor the `26px` D-tab + `capsule-touch` to the docked edge (`parent.width - 26px` when `dock-right`); read back `actual_w` after `set_size` so zero pixels ever cross an inner seam even if the OS clamps window width.
+  - Always resolve the docked monitor from the **expanded card's center** (`docked_monitor()`), never from the tucked tab's OS-reported rect, and enforce strict half-open monitor bounds `[mon.left, mon.right())` on both tucked trigger (`is_cursor_in_tucked_trigger`) and expanded keep-zone (`is_cursor_in_expanded_keep_zone`).
+  - Outer edges use a `42px` snap with hard clamping (`120ms` hover); inner shared seams use a `26px` snap with `36px` break-through (`220ms` hover, zero inward margin).
 
 ### True OS Foreground Focus & Auto-Tuck Reliability
 - **Pitfall 1**: Slint's internal `TextInput.has-focus` remains `true` even after the user clicks another OS application (Chrome/VS Code), permanently blocking auto-tuck.
