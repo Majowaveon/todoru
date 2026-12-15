@@ -762,8 +762,10 @@ object TodoruUiHelper {
             setPadding(p, p, p, p)
             if (multiline) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                gravity = Gravity.TOP or Gravity.START
+                isVerticalScrollBarEnabled = true
                 minLines = 2
-                maxLines = 6
+                maxLines = 8
             } else {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 isSingleLine = true

@@ -136,6 +136,8 @@ struct DockState {
     item_drag: Option<ItemDragSession>,
     tab_drag: Option<TabDragSession>,
     suppress_click_until: Option<Instant>,
+    row_heights: HashMap<String, f32>,
+    quick_bar_h: f32,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -213,6 +215,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         item_drag: None,
         tab_drag: None,
         suppress_click_until: None,
+        row_heights: HashMap::new(),
+        quick_bar_h: 34.0,
     }));
 
     // Restore last selected page (falls back to "" = 默认 if deleted)
@@ -1129,10 +1133,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     win.set_expanded_parent_id(id.clone());
                     refresh_ui(&win, &store, &dock, &comp, &pin_exp);
                 }
-                let lines = title.as_str().split('\n').count().max(1) as i32;
                 win.set_editing_id(id);
                 win.set_editing_text(title);
-                win.set_editing_lines(lines);
                 apply_window_geometry(&win, &dock);
             }
         });
@@ -1157,11 +1159,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let weak = app.as_weak();
         let dock = dock.clone();
-        app.on_editing_text_changed(move |text| {
-            if let Some(win) = weak.upgrade() {
-                let lines = text.as_str().split('\n').count().max(1) as i32;
-                if win.get_editing_lines() != lines {
-                    win.set_editing_lines(lines);
+        app.on_report_row_height(move |id, h| {
+            let h = h.max(28.0);
+            let should_relayout = {
+                let mut st = dock.borrow_mut();
+                let prev = st.row_heights.insert(id.to_string(), h).unwrap_or(0.0);
+                (prev - h).abs() > 1.5
+                    && st.custom_height_logical.is_none()
+                    && !st.tucked
+                    && st.drag.is_none()
+                    && st.resize.is_none()
+            };
+            if should_relayout {
+                if let Some(win) = weak.upgrade() {
+                    apply_window_geometry(&win, &dock);
+                }
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_quick_bar_height_changed(move |h| {
+            let h = h.max(34.0);
+            let should_relayout = {
+                let mut st = dock.borrow_mut();
+                let prev = st.quick_bar_h;
+                st.quick_bar_h = h;
+                (prev - h).abs() > 1.5
+                    && st.custom_height_logical.is_none()
+                    && !st.tucked
+                    && st.drag.is_none()
+                    && st.resize.is_none()
+            };
+            if should_relayout {
+                if let Some(win) = weak.upgrade() {
                     apply_window_geometry(&win, &dock);
                 }
             }
@@ -1174,7 +1206,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(win) = weak.upgrade() {
                 win.set_editing_id(SharedString::new());
                 win.set_editing_text(SharedString::new());
-                win.set_editing_lines(1);
                 apply_window_geometry(&win, &dock);
             }
         });
@@ -2147,7 +2178,6 @@ fn commit_inline_edit(
     let trimmed = text.trim().to_string();
     win.set_editing_id(SharedString::new());
     win.set_editing_text(SharedString::new());
-    win.set_editing_lines(1);
 
     if trimmed.is_empty() {
         apply_window_geometry(win, dock);
@@ -2222,6 +2252,31 @@ fn estimate_tab_width(name: &str) -> f32 {
     px.clamp(44.0, 128.0)
 }
 
+fn estimate_wrapped_row_height(text: &str, avail_text_w: f32) -> f32 {
+    let max_w = avail_text_w.max(60.0);
+    let mut total_lines = 0usize;
+    for seg in text.split('\n') {
+        if seg.is_empty() {
+            total_lines += 1;
+            continue;
+        }
+        let mut line_w = 0.0f32;
+        let mut lines = 1usize;
+        for ch in seg.chars() {
+            let cw = if ch.is_ascii() { 7.2 } else { 13.2 };
+            if line_w + cw > max_w && line_w > 0.0 {
+                lines += 1;
+                line_w = cw;
+            } else {
+                line_w += cw;
+            }
+        }
+        total_lines += lines;
+    }
+    let lines = total_lines.max(1) as f32;
+    (lines * 18.5 + 12.0).max(32.0)
+}
+
 fn cursor_in_window_logical(win: &AppWindow) -> Option<(f32, f32)> {
     let (cx, cy) = get_cursor_pos()?;
     let pos = win.window().position();
@@ -2290,7 +2345,14 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
     let win_h = sz.height as f32 / scale;
 
     let mut st = dock.borrow_mut();
-    let Some(sess) = st.item_drag.as_mut() else {
+    let DockState {
+        item_drag,
+        quick_bar_h,
+        width_logical,
+        row_heights,
+        ..
+    } = &mut *st;
+    let Some(sess) = item_drag.as_mut() else {
         return;
     };
 
@@ -2344,7 +2406,7 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
     win.set_drag_hover_tab_id(SharedString::new());
 
     // 2. Gentle list auto-scroll when dragging near top/bottom edge of list area
-    let list_bottom = (win_h - 40.0).max(LIST_TOP_LOGICAL + 40.0);
+    let list_bottom = (win_h - *quick_bar_h - 8.0).max(LIST_TOP_LOGICAL + 40.0);
     if allow_autoscroll {
         let cur_vy = win.get_list_viewport_y();
         if ly < LIST_TOP_LOGICAL + 20.0 && ly > TAB_BAR_BOTTOM_LOGICAL {
@@ -2354,11 +2416,12 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
         }
     }
 
-    // 3. Priority-constrained list insertion slot computation
+    // 3. Priority-constrained list insertion slot computation (uses true measured multi-line row heights)
     let list_vy = win.get_list_viewport_y();
     let content_y = (ly - LIST_TOP_LOGICAL) - list_vy;
     let items_model = win.get_active_items();
     let count = items_model.row_count();
+    let win_w = *width_logical;
 
     struct RowSpan {
         id: String,
@@ -2373,7 +2436,14 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
     let mut y_acc = 0.0f32;
     for i in 0..count {
         if let Some(r) = items_model.row_data(i) {
-            let h = if r.is_sub_input { 28.0 } else { 32.0 };
+            let h = row_heights.get(r.id.as_str()).copied().unwrap_or_else(|| {
+                if r.is_sub_input {
+                    30.0
+                } else {
+                    let overhead = if r.is_sub { 126.0 } else if r.sub_total > 0 { 150.0 } else { 110.0 };
+                    estimate_wrapped_row_height(r.title.as_str(), win_w - overhead)
+                }
+            });
             rows.push(RowSpan {
                 id: r.id.to_string(),
                 parent_id: r.parent_id.to_string(),
@@ -2902,14 +2972,13 @@ fn refresh_items_only(
             });
             last_date = d;
         }
-        let base_preview = format_preview(&t.title);
         let display = match t
             .parent_id
             .as_ref()
             .and_then(|pid| parent_titles.get(pid))
         {
-            Some(pname) => format!("{pname} / {base_preview}"),
-            None => base_preview,
+            Some(pname) => format!("{pname} / {}", t.title),
+            None => t.title.clone(),
         };
         completed_rows.push(UiCompletedRow {
             is_header: false,
@@ -2976,12 +3045,22 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {
-        let active_n = app.get_active_items().row_count() as f32;
-        let edit_extra = if !app.get_editing_id().is_empty() && app.get_editing_lines() > 1 {
-            ((app.get_editing_lines() as f32 * 20.0 + 14.0).clamp(32.0, 148.0) - 32.0).max(0.0)
-        } else {
-            0.0
-        };
+        let win_w = st.width_logical;
+        let active_model = app.get_active_items();
+        let mut active_h = 0.0f32;
+        for i in 0..active_model.row_count() {
+            if let Some(r) = active_model.row_data(i) {
+                let rh = st.row_heights.get(r.id.as_str()).copied().unwrap_or_else(|| {
+                    if r.is_sub_input {
+                        30.0
+                    } else {
+                        let overhead = if r.is_sub { 126.0 } else if r.sub_total > 0 { 150.0 } else { 110.0 };
+                        estimate_wrapped_row_height(r.title.as_str(), win_w - overhead)
+                    }
+                });
+                active_h += rh + 1.0;
+            }
+        }
         let fold_h = if app.get_completed_count() > 0 {
             20.0
         } else {
@@ -2992,11 +3071,15 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
             let model = app.get_completed_rows();
             for i in 0..model.row_count() {
                 if let Some(r) = model.row_data(i) {
-                    comp_h += if r.is_header { 19.0 } else { 33.0 };
+                    comp_h += if r.is_header {
+                        19.0
+                    } else {
+                        estimate_wrapped_row_height(r.preview.as_str(), win_w - 86.0) + 1.0
+                    };
                 }
             }
         }
-        let raw = 104.0 + active_n * 33.0 + edit_extra + fold_h + comp_h;
+        let raw = 70.0 + st.quick_bar_h.max(34.0) + active_h + fold_h + comp_h;
         raw.clamp(126.0, auto_max_h)
     };
     let h_logical = if app.get_todo_menu_open() || app.get_delete_page_confirm_open() {
@@ -3027,9 +3110,15 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     st.win_y_phys = y_phys;
     drop(st);
 
-    app.window().set_size(PhysicalSize::new(w_phys, h_phys));
-    app.window()
-        .set_position(PhysicalPosition::new(x_phys, y_phys));
+    let cur_sz = app.window().size();
+    let cur_pos = app.window().position();
+    if cur_sz.width != w_phys || cur_sz.height != h_phys {
+        app.window().set_size(PhysicalSize::new(w_phys, h_phys));
+    }
+    if cur_pos.x != x_phys || cur_pos.y != y_phys {
+        app.window()
+            .set_position(PhysicalPosition::new(x_phys, y_phys));
+    }
 }
 
 fn make_tray_icon() -> Icon {

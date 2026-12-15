@@ -2,16 +2,20 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_item_root"
     android:layout_width="match_parent"
-    android:layout_height="38dp"
-    android:gravity="center_vertical"
+    android:layout_height="wrap_content"
+    android:minHeight="38dp"
+    android:gravity="top"
     android:orientation="horizontal"
     android:paddingLeft="2dp"
-    android:paddingRight="4dp">
+    android:paddingTop="2dp"
+    android:paddingRight="4dp"
+    android:paddingBottom="2dp">
 
     <View
         android:id="@+id/widget_item_prio"
         android:layout_width="4dp"
         android:layout_height="20dp"
+        android:layout_marginTop="7dp"
         android:background="#00000000" />
 
     <ImageView
@@ -28,16 +32,18 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:ellipsize="end"
-        android:maxLines="1"
+        android:lineSpacingExtra="2dp"
         android:paddingStart="2dp"
+        android:paddingTop="7dp"
+        android:paddingEnd="4dp"
+        android:paddingBottom="7dp"
         android:textColor="#FFE6E8EC"
         android:textSize="14sp" />
 
     <TextView
         android:id="@+id/widget_item_badge"
         android:layout_width="wrap_content"
-        android:layout_height="28dp"
+        android:layout_height="34dp"
         android:gravity="center"
         android:paddingStart="4dp"
         android:paddingEnd="4dp"

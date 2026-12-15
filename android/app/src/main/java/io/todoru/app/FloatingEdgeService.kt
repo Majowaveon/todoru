@@ -14,6 +14,8 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -240,6 +242,7 @@ class FloatingEdgeService : Service() {
         val addPageBtn = card.findViewById<TextView>(R.id.btn_overlay_add_page)
         val popupLayer = card.findViewById<FrameLayout>(R.id.overlay_popup_layer)
         val input = card.findViewById<EditText>(R.id.overlay_input)
+        val submitBtn = card.findViewById<TextView>(R.id.btn_overlay_submit)
         val collapseBtn = card.findViewById<TextView>(R.id.btn_overlay_collapse)
         val dragStrip = card.findViewById<View>(R.id.overlay_open_app)
 
@@ -422,19 +425,31 @@ class FloatingEdgeService : Service() {
             }
         }
 
+        submitBtn.background = TodoruUiHelper.roundedBg("#443FB950", dp(14).toFloat(), "#663FB950", dp(1))
+        val commitOverlayTodo = {
+            val text = input.text?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                store.createLocal(
+                    text,
+                    parentId = expandedParentId,
+                    pageId = activePageId.takeIf { it.isNotEmpty() }
+                )
+                input.setText("")
+                refreshOverlayRows()
+                triggerSync(forceFull = false)
+            }
+        }
+        submitBtn.setOnClickListener { commitOverlayTodo() }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                submitBtn.visibility = if (s?.toString()?.trim().isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+        })
         input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                val text = input.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    store.createLocal(
-                        text,
-                        parentId = expandedParentId,
-                        pageId = activePageId.takeIf { it.isNotEmpty() }
-                    )
-                    input.setText("")
-                    refreshOverlayRows()
-                    triggerSync(forceFull = false)
-                }
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEND) {
+                commitOverlayTodo()
                 true
             } else {
                 false
@@ -608,6 +623,7 @@ class FloatingEdgeService : Service() {
                     popupLayer = popupLayer,
                     titleText = "添加子待办",
                     hintText = "输入子待办内容",
+                    multiline = true,
                     confirmLabel = "添加"
                 ) { text ->
                     store.createLocal(text, parentId = targetParentId)
@@ -661,7 +677,7 @@ class FloatingEdgeService : Service() {
 
             val row = rows[position]
             val item = row.item
-            view.setPadding(if (row.isSub) dp(18) else dp(2), 0, dp(4), 0)
+            view.setPadding(if (row.isSub) dp(18) else dp(2), dp(2), dp(4), dp(2))
 
             val prio = view.findViewById<View>(R.id.widget_item_prio)
             val check = view.findViewById<ImageView>(R.id.widget_item_check)
@@ -676,10 +692,7 @@ class FloatingEdgeService : Service() {
                 }
             )
             check.setImageResource(R.drawable.ic_checkbox_unchecked)
-            val preview = item.title.substringBefore('\n').let { first ->
-                if (item.title.contains('\n')) "${first.trimEnd()} ···" else item.title
-            }
-            title.text = preview
+            title.text = item.title
             title.setTextColor(Color.parseColor("#FFE6E8EC"))
 
             if (!row.isSub && row.subTotal > 0) {

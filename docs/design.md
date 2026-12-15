@@ -37,10 +37,10 @@
   - Right-clicking any active todo row opens a dark translucent menu with: ① **优先级** (`紧急 / 重要 / 普通` one-click pills), ② **归档**, ③ **固定展开 / 取消固定展开** (parents with sub-todos only), ④ **增加子待办**, ⑤ **移动到分页 ▸** (top-level todos when custom pages exist), ⑥ **删除**. Left-clicking the 4px priority bar remains as a quick-cycle shortcut.
 - **Complete**: Click left circle `○` → **instant archive** (0 delay) into completed history grouped by local completion date (`MM-dd`), newest first (filtered per active page).
 - **Delete**: Hover row → click right-aligned trash-can icon.
-- **Multiline Todos**:
-  - Both quick-add and inline edit support `Shift + Enter` for newline and `Enter` to submit.
-  - Multiline items display only the first line followed by `···` when collapsed.
-  - **Single-click** any active task text to expand and edit inline in-place (zero vertical baseline shift); clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
+- **Multiline Todos & Scrollable Editors**:
+  - Every todo (active, sub-todo, and completed) **directly expands and wraps to show all lines in full** with no single-line `···` truncation; left checkboxes and trailing action icons stay top-aligned with line 1 while the 4px priority bar spans the full row height.
+  - Quick-add, inline edit, and inline sub-todo inputs all share a unified `MultiLineInput` component (`Shift + Enter` for newline, `Enter` to submit, `Esc` to cancel): rows grow smoothly with wrapped text up to a generous max height (`132px` quick-add / `180px` inline edit / `110px` sub-input), and beyond that scroll smoothly via both mouse wheel and automatic cursor-tracking (`cursor-position-changed`) with a minimal 2px scroll thumb so you can freely navigate back and forth to edit long content.
+  - **Single-click** any leaf task text (or double-click a parent with sub-todos) to edit inline in-place with zero vertical baseline jump; clicking anywhere else or pressing `Enter` commits; `Esc` cancels.
 - **Single-Level Sub-Todos (Single-Open Accordion + Pin-Expanded Groups, Zero Persistent Empty Input)**:
   - Strict **1-level hierarchy** (`parent_id`); unpinned groups follow single-open accordion (at most 1 unpinned group expanded at a time), while any parent with sub-todos can be **pinned permanently expanded** via its trailing thumbtack icon (persisted locally across restarts).
   - **Unified Row Hover & Zero-Jitter Trailing Order** (left → right: `[n/m]` `[📌]` `[+]` `[🗑]`):
@@ -72,7 +72,7 @@
   - **Tap Left Priority Bar**: Quick-cycle priority (retained).
   - **Swipe Left or Right**: Opens the **Unified Dark Context Menu** (matching PC: ① Priority pills `紧急 / 重要 / 普通`, ② Archive/Restore, ③ Pin Expand, ④ Add Sub-Todo, ⑤ Move to Page, ⑥ Delete) — eliminates accidental swipe-to-archive while freeing long-press for drag!
   - **Long-Press + Drag**: Reorder within the same priority tier (and same parent for sub-todos), or drag a top-level todo upward onto a tab chip to move it (and its sub-todos) to that page.
-  - **Tap Text**: Parent with sub-todos expands/collapses; leaf opens edit dialog.
+  - **Tap Text**: Parent with sub-todos expands/collapses; leaf opens scrollable multi-line edit dialog. Every todo row expands directly to display full multi-line text without single-line truncation, and bottom quick-add bars support multi-line auto-growing input with an inline `↑` submit button.
 - **Global Floating Edge Overlay (`FloatingEdgeService`)**:
   - Toggleable in Settings (**「侧边悬浮：开/关」**, off by default).
   - Uses `SYSTEM_ALERT_WINDOW` + minimal `specialUse` foreground service to render a matching dark D-shaped pull-tab with vertical `t o d o r u` lettering over any app.

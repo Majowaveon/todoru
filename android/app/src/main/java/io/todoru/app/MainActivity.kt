@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -84,6 +85,7 @@ class MainActivity : Activity() {
         val addPageBtn = findViewById<TextView>(R.id.btn_main_add_page)
         popupLayer = findViewById(R.id.main_popup_layer)
         val input = findViewById<EditText>(R.id.main_input)
+        val submitBtn = findViewById<TextView>(R.id.btn_main_submit)
         val settingsPanel = findViewById<View>(R.id.panel_settings)
         val uriInput = findViewById<EditText>(R.id.input_uri)
         val clearOnImportChk = findViewById<CheckBox>(R.id.chk_clear_on_import)
@@ -325,16 +327,28 @@ class MainActivity : Activity() {
             render()
         }
 
+        submitBtn.background = TodoruUiHelper.roundedBg("#443FB950", dp(16), "#663FB950", dp(1).toInt())
+        val commitNewTodo = {
+            val text = input.text?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty()) {
+                store.createLocal(text, pageId = activePageId.takeIf { it.isNotEmpty() })
+                input.setText("")
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
+            }
+        }
+        submitBtn.setOnClickListener { commitNewTodo() }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                submitBtn.visibility = if (s?.toString()?.trim().isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+        })
         input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                val text = input.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    store.createLocal(text, pageId = activePageId.takeIf { it.isNotEmpty() })
-                    input.setText("")
-                    render()
-                    FloatingEdgeService.notifyRefresh(this)
-                    triggerSync()
-                }
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEND) {
+                commitNewTodo()
                 true
             } else {
                 false
@@ -488,8 +502,10 @@ class MainActivity : Activity() {
             setHintTextColor(Color.parseColor("#55E6E8EC"))
             setBackgroundColor(Color.parseColor("#18FFFFFF"))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            gravity = Gravity.TOP or Gravity.START
+            isVerticalScrollBarEnabled = true
             minLines = 2
-            maxLines = 8
+            maxLines = 10
             val pad = dp(12).toInt()
             setPadding(pad, pad, pad, pad)
         }
@@ -514,7 +530,11 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#FFE6E8EC"))
             setHintTextColor(Color.parseColor("#55E6E8EC"))
             setBackgroundColor(Color.parseColor("#18FFFFFF"))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            gravity = Gravity.TOP or Gravity.START
+            isVerticalScrollBarEnabled = true
+            minLines = 2
+            maxLines = 6
             val pad = dp(12).toInt()
             setPadding(pad, pad, pad, pad)
         }
@@ -732,7 +752,8 @@ class MainActivity : Activity() {
                     view.alpha = 1f
 
                     val leftPad = if (row.isSub) dp(22).toInt() else dp(2).toInt()
-                    view.setPadding(leftPad, 0, dp(4).toInt(), 0)
+                    val vPad = dp(2).toInt()
+                    view.setPadding(leftPad, vPad, dp(4).toInt(), vPad)
 
                     val item = row.item
                     val prio = view.findViewById<View>(R.id.widget_item_prio)
@@ -752,10 +773,7 @@ class MainActivity : Activity() {
                     check.setImageResource(
                         if (item.done) R.drawable.ic_checkbox_checked else R.drawable.ic_checkbox_unchecked
                     )
-                    val basePreview = item.title.substringBefore('\n').let { first ->
-                        if (item.title.contains('\n')) "${first.trimEnd()} ···" else item.title
-                    }
-                    title.text = if (row.parentLabel != null) "${row.parentLabel} / $basePreview" else basePreview
+                    title.text = if (row.parentLabel != null) "${row.parentLabel} / ${item.title}" else item.title
                     if (item.done) {
                         title.setTextColor(Color.parseColor("#55E6E8EC"))
                         title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG

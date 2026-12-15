@@ -29,6 +29,116 @@ export struct UiCompletedRow {
     preview: string,
 }
 
+// Reusable multi-line auto-wrapping & cursor-tracking scrollable editor
+component MultiLineInput inherits Rectangle {
+    in-out property <string> text;
+    in property <length> font-size: 13px;
+    in property <color> text-color: #FFFFFF;
+    in property <bool> auto-focus: false;
+    out property <bool> editor-has-focus: inner-input.has-focus;
+    out property <length> content-preferred-height: inner-input.preferred-height;
+
+    callback edited(string);
+    callback focus-changed(bool);
+
+    public function focus-editor() {
+        inner-input.focus();
+    }
+
+    public function reset-scroll() {
+        flick.content-y = 0px;
+    }
+
+    background: transparent;
+
+    scroll-catcher := TouchArea {
+        width: 100%;
+        height: 100%;
+
+        scroll-event(ev) => {
+            if (flick.content-height > flick.height) {
+                let min-y = flick.height - flick.content-height;
+                let next-y = max(min-y, min(0px, flick.content-y + ev.delta-y));
+                if (next-y != flick.content-y) {
+                    flick.content-y = next-y;
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        flick := Flickable {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            interactive: false;
+            content-width: self.width;
+            content-height: max(self.height, inner-input.preferred-height);
+
+            inner-input := TextInput {
+                x: 0px;
+                y: 0px;
+                width: max(0px, flick.width - 4px);
+                height: max(flick.height, self.preferred-height);
+                vertical-alignment: self.preferred-height > 22px ? top : center;
+                font-size: root.font-size;
+                color: root.text-color;
+                text <=> root.text;
+                single-line: false;
+                wrap: word-wrap;
+
+                init => {
+                    if (root.auto-focus) {
+                        self.focus();
+                    }
+                }
+
+                changed has-focus => {
+                    root.focus-changed(self.has-focus);
+                }
+
+                edited => {
+                    let max-scroll = max(0px, flick.content-height - flick.height);
+                    if (-flick.content-y > max-scroll) {
+                        flick.content-y = -max-scroll;
+                    }
+                    root.edited(self.text);
+                }
+
+                cursor-position-changed(pos) => {
+                    let line-h = 20px;
+                    let top-y = pos.y;
+                    let bot-y = pos.y + line-h;
+                    let view-h = flick.height;
+                    let max-scroll = max(0px, flick.content-height - view-h);
+                    if (max-scroll <= 0px) {
+                        flick.content-y = 0px;
+                    } else {
+                        let cur-top = -flick.content-y;
+                        let cur-bot = cur-top + view-h;
+                        if (bot-y > cur-bot) {
+                            flick.content-y = -min(max-scroll, bot-y - view-h + 3px);
+                        } else if (top-y < cur-top) {
+                            flick.content-y = -max(0px, top-y - 2px);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Subtle scroll thumb when text exceeds max input height
+    if flick.content-height > flick.height + 2px: Rectangle {
+        x: parent.width - 2.5px;
+        width: 2px;
+        height: max(14px, flick.height * (flick.height / flick.content-height));
+        y: (flick.height - self.height) * (-flick.content-y / max(1px, flick.content-height - flick.height));
+        border-radius: 1px;
+        background: #FFFFFF44;
+    }
+}
+
 export component AppWindow inherits Window {
     in-out property <bool> tucked: false;
     in-out property <bool> pinned: false;
@@ -48,7 +158,6 @@ export component AppWindow inherits Window {
     in-out property <string> adding-sub-after-id: "";
     in-out property <string> editing-id: "";
     in-out property <string> editing-text: "";
-    in-out property <int> editing-lines: 1;
     in-out property <string> cfg-uri: "";
     in-out property <bool> cfg-error: false;
     in-out property <bool> cfg-saved-flash: false;
@@ -107,7 +216,7 @@ export component AppWindow inherits Window {
     in-out property <[UiCompletedRow]> completed-rows: [];
 
     // True whenever any text input has internal focus
-    out property <bool> any-input-focused: quick-input.has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "") || root.adding-page || (root.renaming-page-id != "");
+    out property <bool> any-input-focused: quick-input.editor-has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "") || root.adding-page || (root.renaming-page-id != "");
     // True whenever any floating menu or confirmation overlay is visible (blocks auto-tuck)
     out property <bool> any-popup-open: root.todo-menu-open || root.tab-menu-open || root.delete-page-confirm-open || root.adding-page || (root.renaming-page-id != "");
 
@@ -131,7 +240,8 @@ export component AppWindow inherits Window {
     callback move-todo-to-page(string, string);
     callback delete-item(string);
     callback start-edit(string, string);
-    callback editing-text-changed(string);
+    callback report-row-height(string, length);
+    callback quick-bar-height-changed(length);
     callback commit-edit(string, string);
     callback commit-active-edit();
     callback cancel-edit();
@@ -1074,8 +1184,16 @@ export component AppWindow inherits Window {
                                 || addsub-touch.has-hover
                                 || del-touch.has-hover
                             );
-                            height: item.is-sub-input ? 28px
-                                : ((is-editing && root.editing-lines > 1) ? min(148px, root.editing-lines * 20px + 14px) : 32px);
+                            property <length> edit-content-h: body-text.preferred-height;
+                            property <length> sub-content-h: 18px;
+                            property <length> computed-h: item.is-sub-input
+                                ? max(30px, min(110px, sub-content-h + 14px))
+                                : (is-editing
+                                    ? max(32px, min(180px, edit-content-h + 14px))
+                                    : max(32px, body-text.preferred-height + 14px));
+                            height: computed-h;
+                            init => { root.report-row-height(item.id, self.computed-h); }
+                            changed computed-h => { root.report-row-height(item.id, self.computed-h); }
                             border-radius: 6px;
                             background: item.is-sub-input ? (root.sub-input-focused ? #FFFFFF0D : transparent)
                                 : (is-editing ? #FFFFFF16 : (row-hovered ? #FFFFFF0F : transparent));
@@ -1121,6 +1239,7 @@ export component AppWindow inherits Window {
                                         if (root.sub-draft-text != "") {
                                             root.submit-sub(item.parent-id, root.adding-sub-after-id, root.sub-draft-text);
                                             root.sub-draft-text = "";
+                                            sub-input.reset-scroll();
                                         } else {
                                             root.dismiss-sub-input(false);
                                         }
@@ -1134,31 +1253,36 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     padding-left: 22px;
                                     padding-right: 8px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
                                     spacing: 6px;
 
                                     Text {
                                         text: "+";
                                         font-size: 13px;
                                         color: #3FB950AA;
-                                        vertical-alignment: center;
+                                        vertical-alignment: top;
                                     }
 
-                                    sub-input := TextInput {
+                                    sub-input := MultiLineInput {
                                         horizontal-stretch: 1;
-                                        vertical-alignment: center;
+                                        height: 100%;
                                         font-size: 12.5px;
-                                        color: #FFFFFF;
+                                        text-color: #FFFFFF;
                                         text <=> root.sub-draft-text;
-                                        single-line: true;
                                         init => {
+                                            row.sub-content-h = self.content-preferred-height;
                                             if (root.auto-focus-sub-input) {
-                                                self.focus();
+                                                self.focus-editor();
                                                 root.auto-focus-sub-input = false;
                                             }
                                         }
-                                        changed has-focus => {
-                                            root.sub-input-focused = self.has-focus;
-                                            if (self.has-focus) {
+                                        changed content-preferred-height => {
+                                            row.sub-content-h = self.content-preferred-height;
+                                        }
+                                        focus-changed(f) => {
+                                            root.sub-input-focused = f;
+                                            if (f) {
                                                 root.commit-active-edit();
                                             }
                                         }
@@ -1180,7 +1304,7 @@ export component AppWindow inherits Window {
                                     padding-right: 4px;
                                     spacing: 6px;
 
-                                    // Priority bar (4px wide)
+                                    // Priority bar (4px wide, spans full multi-line row height cleanly)
                                     prio-touch := TouchArea {
                                         width: 8px;
                                         height: 100%;
@@ -1201,7 +1325,7 @@ export component AppWindow inherits Window {
                                             x: 1px;
                                             y: 6px;
                                             width: 4px;
-                                            height: 20px;
+                                            height: max(20px, parent.height - 12px);
                                             border-radius: 2px;
                                             background: item.priority == 2 ? #F25F5C
                                                 : item.priority == 1 ? #F5A623
@@ -1209,7 +1333,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Complete circle (parents ALWAYS require manual click; shows subtle progress indicator when sub-todos exist)
+                                    // Complete circle (aligned with first line; parents ALWAYS require manual click)
                                     chk-touch := TouchArea {
                                         width: 20px;
                                         height: 100%;
@@ -1263,7 +1387,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Task body: single-click to expand (parent) or edit (leaf); double-click parent to edit
+                                    // Task body: direct full multi-line display; single-click expands (parent) or edits (leaf)
                                     Rectangle {
                                         horizontal-stretch: 1;
                                         height: 100%;
@@ -1281,19 +1405,21 @@ export component AppWindow inherits Window {
                                                 reject
                                             }
 
-                                            edit-input := TextInput {
+                                            edit-input := MultiLineInput {
                                                 x: 0px;
-                                                y: root.editing-lines > 1 ? 7px : 0px;
+                                                y: 6px;
                                                 width: parent.width;
-                                                height: root.editing-lines > 1 ? (parent.height - 14px) : parent.height;
-                                                vertical-alignment: root.editing-lines > 1 ? top : center;
+                                                height: parent.height - 12px;
                                                 font-size: 13px;
-                                                color: #FFFFFF;
+                                                text-color: #FFFFFF;
                                                 text <=> root.editing-text;
-                                                single-line: false;
-                                                wrap: word-wrap;
-                                                init => { self.focus(); }
-                                                edited => { root.editing-text-changed(self.text); }
+                                                auto-focus: true;
+                                                init => {
+                                                    row.edit-content-h = self.content-preferred-height;
+                                                }
+                                                changed content-preferred-height => {
+                                                    row.edit-content-h = self.content-preferred-height;
+                                                }
                                             }
                                         }
 
@@ -1332,28 +1458,37 @@ export component AppWindow inherits Window {
                                                 }
                                             }
 
-                                            Text {
-                                                width: 100%;
-                                                height: 100%;
-                                                vertical-alignment: center;
+                                            body-text := Text {
+                                                x: 0px;
+                                                y: 6px;
+                                                width: parent.width;
+                                                height: parent.height - 12px;
+                                                vertical-alignment: self.preferred-height > 22px ? top : center;
                                                 font-size: 13px;
                                                 color: item.completing ? #E6E8EC55 : #E6E8EC;
-                                                text: item.preview;
-                                                overflow: elide;
+                                                text: item.title;
+                                                wrap: word-wrap;
                                             }
                                         }
                                     }
 
-                                    // Trailing actions (strictly ordered left -> right: [n/m] [📌] [+] [🗑], fixed slots = ZERO jitter!)
+                                    // Trailing actions (strictly ordered left -> right: [n/m] [📌] [+] [🗑], top-aligned with line 1)
                                     HorizontalLayout {
                                         spacing: 2px;
 
                                         // Pure static progress text "n/m" (no highlight, not clickable; only for parents with sub-todos)
-                                        if !item.is-sub && item.sub-total > 0: Text {
-                                            vertical-alignment: center;
-                                            font-size: 10.5px;
-                                            color: item.sub-done >= item.sub-total ? #3FB950CC : #9AA3B288;
-                                            text: item.sub-done + "/" + item.sub-total;
+                                        if !item.is-sub && item.sub-total > 0: Rectangle {
+                                            width: nm-txt.preferred-width;
+                                            height: 100%;
+
+                                            nm-txt := Text {
+                                                y: 0px;
+                                                height: 32px;
+                                                vertical-alignment: center;
+                                                font-size: 10.5px;
+                                                color: item.sub-done >= item.sub-total ? #3FB950CC : #9AA3B288;
+                                                text: item.sub-done + "/" + item.sub-total;
+                                            }
                                         }
 
                                         // Fixed-slot thumbtack pin button (only occupies space on parents with sub-todos)
@@ -1499,7 +1634,7 @@ export component AppWindow inherits Window {
                                 property <bool> done-hovered: !crow.is-header && (
                                     done-touch.has-hover || unchk.has-hover || del-done.has-hover
                                 );
-                                height: crow.is-header ? 18px : 32px;
+                                height: crow.is-header ? 18px : max(32px, done-text.preferred-height + 14px);
                                 border-radius: 6px;
                                 background: done-hovered ? #FFFFFF0B : transparent;
 
@@ -1581,14 +1716,16 @@ export component AppWindow inherits Window {
                                             height: 100%;
                                             clip: true;
 
-                                            Text {
-                                                width: 100%;
-                                                height: 100%;
-                                                vertical-alignment: center;
+                                            done-text := Text {
+                                                x: 0px;
+                                                y: 6px;
+                                                width: parent.width;
+                                                height: parent.height - 12px;
+                                                vertical-alignment: self.preferred-height > 22px ? top : center;
                                                 font-size: 13px;
                                                 color: #E6E8EC55;
                                                 text: crow.preview;
-                                                overflow: elide;
+                                                wrap: word-wrap;
                                             }
                                         }
 
@@ -1634,49 +1771,58 @@ export component AppWindow inherits Window {
                     background: #FFFFFF12;
                 }
 
-                // Bottom multi-line quick-add input (Enter submits, Shift+Enter inserts newline!)
+                // Bottom multi-line quick-add input (Enter submits, Shift+Enter inserts newline, scrollable when long!)
                 quick-scope := FocusScope {
                     visible: !root.settings-open;
-                    height: root.settings-open ? 0px : max(32px, min(96px, quick-input.preferred-height + 14px));
+                    property <length> bar-h: root.settings-open ? 0px : max(34px, min(132px, quick-input.content-preferred-height + 14px));
+                    height: bar-h;
+                    changed bar-h => { root.quick-bar-height-changed(self.bar-h); }
 
                     capture-key-pressed(ev) => {
                         if (ev.text == Key.Return && !ev.modifiers.shift) {
                             if (root.draft-text != "") {
                                 root.submit-new(root.draft-text);
                                 root.draft-text = "";
+                                quick-input.reset-scroll();
                             }
                             return accept;
                         }
                         reject
                     }
 
-                    HorizontalLayout {
+                    Rectangle {
                         width: 100%;
                         height: 100%;
-                        padding-left: 10px;
-                        padding-right: 6px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 8px;
+                        border-radius: 6px;
+                        background: quick-input.editor-has-focus ? #FFFFFF09 : transparent;
 
-                        Text {
-                            text: "+";
-                            font-size: 15px;
-                            color: #FFFFFF3A;
-                            vertical-alignment: top;
-                        }
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 10px;
+                            padding-right: 6px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
 
-                        quick-input := TextInput {
-                            horizontal-stretch: 1;
-                            font-size: 13px;
-                            color: #E6E8EC;
-                            text <=> root.draft-text;
-                            single-line: false;
-                            wrap: word-wrap;
-                            changed has-focus => {
-                                if (self.has-focus) {
-                                    root.commit-active-edit();
-                                    root.dismiss-sub-input(true);
+                            Text {
+                                text: "+";
+                                font-size: 15px;
+                                color: quick-input.editor-has-focus ? #3FB950AA : #FFFFFF3A;
+                                vertical-alignment: top;
+                            }
+
+                            quick-input := MultiLineInput {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                font-size: 13px;
+                                text-color: #E6E8EC;
+                                text <=> root.draft-text;
+                                focus-changed(f) => {
+                                    if (f) {
+                                        root.commit-active-edit();
+                                        root.dismiss-sub-input(true);
+                                    }
                                 }
                             }
                         }
@@ -2387,6 +2533,6 @@ export component AppWindow inherits Window {
     }
 
     public function focus-input() {
-        quick-input.focus();
+        quick-input.focus-editor();
     }
 }
