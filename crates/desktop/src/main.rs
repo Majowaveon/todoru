@@ -3048,22 +3048,6 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
 }
 
 fn make_tray_icon() -> Icon {
-    let size = 16u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let r = (dx * dx + dy * dy).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
-            if r <= 6.5 {
-                if r >= 4.7 {
-                    rgba[idx..idx + 4].copy_from_slice(&[230, 232, 236, 235]);
-                } else {
-                    rgba[idx..idx + 4].copy_from_slice(&[20, 22, 26, 220]);
-                }
-            }
-        }
-    }
-    Icon::from_rgba(rgba, size, size).expect("tray icon")
+    const TRAY_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tray_icon.rgba"));
+    Icon::from_rgba(TRAY_RGBA.to_vec(), 32, 32).expect("tray icon")
 }

@@ -80,12 +80,17 @@ jobs:
       TODORU_BUILD_VERSION: ${{ needs.version.outputs.version }}
       TODORU_EMBEDDED_CA_PEM: ${{ secrets.TODORU_EMBEDDED_CA_PEM }}
       TODORU_DEFAULT_SERVER_URL: ${{ secrets.TODORU_DEFAULT_SERVER_URL }}
+      TODORU_ICON_PNG_BASE64: ${{ secrets.TODORU_ICON_PNG_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - shell: pwsh
         run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:TODORU_ICON_PNG_BASE64)) {
+            [IO.File]::WriteAllBytes((Join-Path (Get-Location) "assets\todoru-icon.png"), [Convert]::FromBase64String($env:TODORU_ICON_PNG_BASE64))
+            Write-Output "Applied custom build-time icon from secret."
+          }
           cargo build --release --bin todoru --bin todoru-desktop
           New-Item -ItemType Directory -Force -Path dist/portable, dist/cli, dist/installer | Out-Null
           Copy-Item target/release/todoru-desktop.exe "dist/portable/todoru-portable-windows-x86_64-$env:TODORU_BUILD_VERSION.exe"
@@ -111,6 +116,7 @@ jobs:
             "/DPRODUCT_VERSION=$env:TODORU_BUILD_VERSION" `
             "/DDESKTOP_BIN=$(Join-Path (Get-Location) 'target\release\todoru-desktop.exe')" `
             "/DCLI_BIN=$(Join-Path (Get-Location) 'target\release\todoru.exe')" `
+            "/DAPP_ICON=$(Join-Path (Get-Location) 'target\todoru.ico')" `
             "/DOUTFILE=$outInstaller" `
             "deploy\installer.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -136,8 +142,15 @@ jobs:
       TODORU_BUILD_CODE: ${{ needs.version.outputs.code }}
       TODORU_EMBEDDED_CA_PEM: ${{ secrets.TODORU_EMBEDDED_CA_PEM }}
       TODORU_DEFAULT_SERVER_URL: ${{ secrets.TODORU_DEFAULT_SERVER_URL }}
+      TODORU_ICON_PNG_BASE64: ${{ secrets.TODORU_ICON_PNG_BASE64 }}
     steps:
       - uses: actions/checkout@v4
+      - name: Apply custom launcher icon if configured
+        run: |
+          if [ -n "$TODORU_ICON_PNG_BASE64" ]; then
+            echo "$TODORU_ICON_PNG_BASE64" | base64 --decode > android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            echo "Applied custom Android launcher icon from secret."
+          fi
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
