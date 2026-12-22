@@ -49,7 +49,9 @@ class MainActivity : Activity() {
             val subTotal: Int = 0,
             val expanded: Boolean = false,
             val pinExpanded: Boolean = false,
-            val parentLabel: String? = null
+            val parentLabel: String? = null,
+            val isDeleted: Boolean = false,
+            val deletedSubCount: Int = 0
         ) : ListRow()
 
         data class DateHeader(val label: String) : ListRow()
@@ -598,10 +600,24 @@ class MainActivity : Activity() {
                 }
             },
             onDelete = {
-                store.deleteLocal(item.id)
-                render()
-                FloatingEdgeService.notifyRefresh(this)
-                triggerSync()
+                val subCnt = if (item.parentId == null) store.countVisibleChildren(item.id) else 0
+                val doDelete = {
+                    store.deleteLocal(item.id)
+                    render()
+                    FloatingEdgeService.notifyRefresh(this)
+                    triggerSync()
+                }
+                if (subCnt > 0) {
+                    TodoruUiHelper.showDeleteTodoConfirmOverlay(
+                        ctx = this,
+                        popupLayer = popupLayer,
+                        titleText = item.title,
+                        subCount = subCnt,
+                        onConfirm = doDelete
+                    )
+                } else {
+                    doDelete()
+                }
             }
         )
     }
@@ -683,6 +699,40 @@ class MainActivity : Activity() {
             expandedParentId = null
         }
 
+        // Collect soft-deleted history for this page so users can scroll down & restore anytime
+        val validPageIds = pages.map { it.id }.toHashSet()
+        val allDeleted = store.listDeleted()
+        val deletedParentIds = allDeleted.filter { it.parentId == null }.map { it.id }.toHashSet()
+        val deletedChildCounts = HashMap<String, Int>()
+        for (d in allDeleted) {
+            val pid = d.parentId
+            if (pid != null && deletedParentIds.contains(pid)) {
+                deletedChildCounts[pid] = (deletedChildCounts[pid] ?: 0) + 1
+            }
+        }
+        val deletedRows = mutableListOf<ListRow.Todo>()
+        for (d in allDeleted) {
+            val pid = d.parentId
+            if (pid != null && deletedParentIds.contains(pid)) continue
+            val effPage = when {
+                pid != null && parentPages[pid]?.let { validPageIds.contains(it) } == true -> parentPages[pid]!!
+                d.pageId != null && validPageIds.contains(d.pageId) -> d.pageId
+                else -> ""
+            }
+            if (effPage != activePageId) continue
+            val pLabel = pid?.let { parentTitles[it] }
+            val subCnt = if (pid == null) (deletedChildCounts[d.id] ?: 0) else 0
+            deletedRows.add(
+                ListRow.Todo(
+                    item = d,
+                    parentLabel = pLabel,
+                    isDeleted = true,
+                    deletedSubCount = subCnt
+                )
+            )
+            if (deletedRows.size >= 30) break
+        }
+
         if (showCompleted) {
             var lastDate = ""
             for (c in completed) {
@@ -694,11 +744,15 @@ class MainActivity : Activity() {
                 val pLabel = c.parentId?.let { parentTitles[it] }
                 rows.add(ListRow.Todo(item = c, parentLabel = pLabel))
             }
+            if (deletedRows.isNotEmpty()) {
+                rows.add(ListRow.DateHeader("已删除"))
+                rows.addAll(deletedRows)
+            }
         }
         adapter.submit(rows)
 
         val toggleBtn = findViewById<TextView>(R.id.btn_toggle_completed)
-        toggleBtn.visibility = if (completed.isNotEmpty()) View.VISIBLE else View.GONE
+        toggleBtn.visibility = if (completed.isNotEmpty() || deletedRows.isNotEmpty()) View.VISIBLE else View.GONE
         toggleBtn.text = if (showCompleted) "▴" else "▾"
     }
 
@@ -712,7 +766,7 @@ class MainActivity : Activity() {
 
         fun currentDragRows(): List<TodoruUiHelper.DragRowInfo?> = rows.map { r ->
             when (r) {
-                is ListRow.Todo -> TodoruUiHelper.DragRowInfo(
+                is ListRow.Todo -> if (r.isDeleted) null else TodoruUiHelper.DragRowInfo(
                     id = r.item.id,
                     parentId = r.item.parentId,
                     isSub = r.isSub,
@@ -763,6 +817,50 @@ class MainActivity : Activity() {
                     val addSubBtn = view.findViewById<TextView>(R.id.widget_item_add_sub)
                     val pinBtn = view.findViewById<ImageView>(R.id.widget_item_pin)
 
+                    if (row.isDeleted) {
+                        prio.setBackgroundColor(Color.TRANSPARENT)
+                        check.setImageResource(R.drawable.ic_checkbox_unchecked)
+                        check.alpha = 0.45f
+                        val displayText = when {
+                            row.parentLabel != null -> "${row.parentLabel} / ${item.title}"
+                            row.deletedSubCount > 0 -> "${item.title}（含 ${row.deletedSubCount} 条子待办）"
+                            else -> item.title
+                        }
+                        title.text = displayText
+                        title.setTextColor(Color.parseColor("#44E6E8EC"))
+                        title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+
+                        badge.visibility = View.VISIBLE
+                        badge.text = "↩ 恢复"
+                        badge.setTextColor(Color.parseColor("#CC3FB950"))
+                        addSubBtn.visibility = View.GONE
+                        addSubBtn.setOnClickListener(null)
+                        pinBtn.visibility = View.GONE
+                        pinBtn.setOnClickListener(null)
+
+                        val doRestore = {
+                            store.restoreDeletedLocal(item.id)
+                            render()
+                            FloatingEdgeService.notifyRefresh(this@MainActivity)
+                            triggerSync()
+                        }
+                        prio.setOnClickListener(null)
+                        check.setOnClickListener { doRestore() }
+                        badge.setOnClickListener { doRestore() }
+                        SwipeTodoTouchHelper.attach(
+                            view = view,
+                            thresholdPx = dp(52),
+                            onSwipeMenu = null,
+                            onTap = { doRestore() },
+                            onDragStart = null,
+                            onDragMove = null,
+                            onDragEnd = null
+                        )
+                        return view
+                    }
+
+                    check.alpha = 1f
+                    badge.setOnClickListener(null)
                     prio.setBackgroundColor(
                         when (item.priority) {
                             2 -> Color.parseColor("#FFF25F5C")

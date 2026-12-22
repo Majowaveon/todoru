@@ -24,6 +24,7 @@ export struct UiTodo {
 
 export struct UiCompletedRow {
     is-header: bool,
+    is-deleted: bool,
     date-label: string,
     id: string,
     preview: string,
@@ -214,13 +215,19 @@ export component AppWindow inherits Window {
     in-out property <string> delete-page-name: "";
     in-out property <int> delete-page-todo-count: 0;
 
+    // Delete Parent Todo Confirmation Dialog
+    in-out property <bool> delete-todo-confirm-open: false;
+    in-out property <string> delete-todo-id: "";
+    in-out property <string> delete-todo-title: "";
+    in-out property <int> delete-todo-sub-count: 0;
+
     in-out property <[UiTodo]> active-items: [];
     in-out property <[UiCompletedRow]> completed-rows: [];
 
     // True whenever any text input has internal focus
     out property <bool> any-input-focused: quick-input.editor-has-focus || cfg-uri-input.has-focus || proxy-input.has-focus || root.sub-input-focused || (root.adding-sub-parent-id != "") || (root.editing-id != "") || root.adding-page || (root.renaming-page-id != "");
     // True whenever any floating menu or confirmation overlay is visible (blocks auto-tuck)
-    out property <bool> any-popup-open: root.todo-menu-open || root.tab-menu-open || root.delete-page-confirm-open || root.adding-page || (root.renaming-page-id != "");
+    out property <bool> any-popup-open: root.todo-menu-open || root.tab-menu-open || root.delete-page-confirm-open || root.delete-todo-confirm-open || root.adding-page || (root.renaming-page-id != "");
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -237,10 +244,13 @@ export component AppWindow inherits Window {
     callback retry-sync();
     callback complete-item(string);
     callback restore-item(string);
+    callback restore-deleted-item(string);
     callback cycle-priority(string);
     callback set-priority(string, int);
     callback move-todo-to-page(string, string);
     callback delete-item(string);
+    callback confirm-delete-todo(string);
+    callback cancel-delete-todo();
     callback start-edit(string, string);
     callback report-row-height(string, length);
     callback quick-bar-height-changed(length);
@@ -304,7 +314,10 @@ export component AppWindow inherits Window {
 
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
-                if (root.delete-page-confirm-open) {
+                if (root.delete-todo-confirm-open) {
+                    root.cancel-delete-todo();
+                    return accept;
+                } else if (root.delete-page-confirm-open) {
                     root.cancel-delete-page();
                     return accept;
                 } else if (root.todo-menu-open || root.tab-menu-open) {
@@ -847,32 +860,44 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Version + clickable update status row
+                    // Version + clickable update status pill
                     HorizontalLayout {
-                        height: 20px;
+                        height: 24px;
                         padding-left: 4px;
-                        padding-right: 4px;
+                        padding-right: 2px;
                         alignment: space-between;
 
                         Text {
                             text: "todoru " + root.build-version;
-                            font-size: 10px;
-                            color: #FFFFFF48;
+                            font-size: 10.5px;
+                            color: #FFFFFF55;
                             vertical-alignment: center;
                         }
 
                         upd-btn := TouchArea {
-                            width: upd-txt.preferred-width + 8px;
-                            height: 100%;
+                            width: upd-txt.preferred-width + 14px;
+                            height: 22px;
+                            y: 1px;
                             mouse-cursor: pointer;
                             clicked => { root.click-update-action(); }
 
-                            upd-txt := Text {
-                                text: root.update-status;
-                                font-size: 10px;
-                                color: root.update-available ? #3FB950 : (upd-btn.has-hover ? #E6E8EC : #FFFFFF66);
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                border-radius: 5px;
+                                background: root.update-available
+                                    ? (upd-btn.has-hover ? #3FB95055 : #3FB95033)
+                                    : (upd-btn.has-hover ? #FFFFFF22 : #FFFFFF12);
+                                border-width: 1px;
+                                border-color: root.update-available ? #3FB95066 : #FFFFFF1C;
+
+                                upd-txt := Text {
+                                    text: root.update-status;
+                                    font-size: 10.5px;
+                                    color: root.update-available ? #E6E8EC : (upd-btn.has-hover ? #FFFFFF : #C8D0DC);
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
@@ -1754,30 +1779,70 @@ export component AppWindow inherits Window {
                                             height: 100%;
                                         }
 
-                                        unchk := TouchArea {
+                                        Rectangle {
                                             width: 20px;
                                             height: 100%;
-                                            clicked => { root.restore-item(crow.id); }
-                                            moved => { root.panel-pointer-moved(); }
+                                            background: transparent;
 
-                                            Rectangle {
-                                                x: 2.5px;
-                                                y: 8.5px;
-                                                width: 15px;
-                                                height: 15px;
-                                                border-radius: 7.5px;
-                                                background: unchk.has-hover ? #FFFFFF55 : #FFFFFF2E;
+                                            unchk := TouchArea {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: 20px;
+                                                height: min(32px, parent.height);
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if (crow.is-deleted) {
+                                                        root.restore-deleted-item(crow.id);
+                                                    } else {
+                                                        root.restore-item(crow.id);
+                                                    }
+                                                }
+                                                moved => { root.panel-pointer-moved(); }
 
-                                                Path {
+                                                if !crow.is-deleted: Rectangle {
                                                     x: 2.5px;
-                                                    y: 2.5px;
-                                                    width: 10px;
-                                                    height: 10px;
-                                                    viewbox-width: 12;
-                                                    viewbox-height: 12;
-                                                    stroke: #14161A;
-                                                    stroke-width: 1.8px;
-                                                    commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                                    y: 8.5px;
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    border-radius: 7.5px;
+                                                    background: unchk.has-hover ? #FFFFFF55 : #FFFFFF2E;
+
+                                                    Path {
+                                                        x: 2.5px;
+                                                        y: 2.5px;
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        viewbox-width: 12;
+                                                        viewbox-height: 12;
+                                                        stroke: #14161A;
+                                                        stroke-width: 1.8px;
+                                                        commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+                                                    }
+                                                }
+
+                                                // Deleted item restore icon (↩) — click to add the item / parent tree right back!
+                                                if crow.is-deleted: Rectangle {
+                                                    x: 2.5px;
+                                                    y: 8.5px;
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    border-radius: 7.5px;
+                                                    border-width: 1.2px;
+                                                    border-color: unchk.has-hover ? #3FB950CC : #F25F5C55;
+                                                    background: unchk.has-hover ? #3FB95033 : transparent;
+
+                                                    Path {
+                                                        x: 2.5px;
+                                                        y: 2.5px;
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        viewbox-width: 12;
+                                                        viewbox-height: 12;
+                                                        stroke: unchk.has-hover ? #3FB950 : #9AA3B2AA;
+                                                        stroke-width: 1.4px;
+                                                        fill: transparent;
+                                                        commands: "M 4.5 2.5 L 1.8 5 L 4.5 7.5 M 2.2 5 L 7.5 5 A 2.5 2.5 0 0 1 7.5 10 L 5.5 10";
+                                                    }
                                                 }
                                             }
                                         }
@@ -1794,30 +1859,39 @@ export component AppWindow inherits Window {
                                                 height: parent.height - 12px;
                                                 vertical-alignment: self.preferred-height > 22px ? top : center;
                                                 font-size: 13px;
-                                                color: #E6E8EC55;
+                                                color: crow.is-deleted ? #E6E8EC40 : #E6E8EC55;
                                                 text: crow.preview;
                                                 wrap: word-wrap;
                                             }
                                         }
 
-                                        del-done := TouchArea {
+                                        Rectangle {
                                             width: 22px;
                                             height: 100%;
-                                            mouse-cursor: pointer;
-                                            clicked => { root.delete-item(crow.id); }
-                                            moved => { root.panel-pointer-moved(); }
+                                            background: transparent;
 
-                                            if done-hovered: Path {
-                                                x: 5px;
-                                                y: 10px;
-                                                width: 12px;
-                                                height: 12px;
-                                                viewbox-width: 14;
-                                                viewbox-height: 14;
-                                                stroke: del-done.has-hover ? #F25F5C : #FFFFFF44;
-                                                stroke-width: 1.3px;
-                                                fill: transparent;
-                                                commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                            del-done := TouchArea {
+                                                visible: !crow.is-deleted;
+                                                x: 0px;
+                                                y: 0px;
+                                                width: 22px;
+                                                height: min(32px, parent.height);
+                                                mouse-cursor: pointer;
+                                                clicked => { root.delete-item(crow.id); }
+                                                moved => { root.panel-pointer-moved(); }
+
+                                                if done-hovered && !crow.is-deleted: Path {
+                                                    x: 5px;
+                                                    y: 10px;
+                                                    width: 12px;
+                                                    height: 12px;
+                                                    viewbox-width: 14;
+                                                    viewbox-height: 14;
+                                                    stroke: del-done.has-hover ? #F25F5C : #FFFFFF44;
+                                                    stroke-width: 1.3px;
+                                                    fill: transparent;
+                                                    commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                                }
                                             }
                                         }
                                     }
@@ -2481,6 +2555,104 @@ export component AppWindow inherits Window {
                                         text: "取消";
                                         font-size: 11.5px;
                                         color: #B8C0CC;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==================== DELETE PARENT TODO CONFIRMATION DIALOG ====================
+            if root.delete-todo-confirm-open: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #00000088;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.cancel-delete-todo(); }
+                    moved => { root.panel-pointer-moved(); }
+                }
+
+                Rectangle {
+                    width: min(parent.width - 24px, 244px);
+                    height: del-todo-col.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 9px;
+                    background: #1C2028FA;
+                    border-width: 1px;
+                    border-color: #FFFFFF2A;
+
+                    TouchArea { width: 100%; height: 100%; }
+
+                    del-todo-col := VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "删除「" + root.delete-todo-title + "」？";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: #FFFFFF;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "将连同旗下 " + root.delete-todo-sub-count + " 条子待办一起移入底部已删除历史（可随时恢复）。";
+                            font-size: 11px;
+                            color: #9AA3B2;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 6px;
+
+                            dt-cancel := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cancel-delete-todo(); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dt-cancel.has-hover ? #FFFFFF1E : #FFFFFF10;
+
+                                    Text {
+                                        text: "取消";
+                                        font-size: 11.5px;
+                                        color: #D2D7E0;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            dt-confirm := TouchArea {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-delete-todo(root.delete-todo-id); }
+
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 6px;
+                                    background: dt-confirm.has-hover ? #F25F5C55 : #F25F5C33;
+                                    border-width: 1px;
+                                    border-color: #F25F5C66;
+
+                                    Text {
+                                        text: "确认删除";
+                                        font-size: 11.5px;
+                                        color: #FFFFFF;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }

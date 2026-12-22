@@ -99,6 +99,8 @@ pub struct UpdateTodoRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }
 

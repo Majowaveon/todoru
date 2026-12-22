@@ -493,6 +493,19 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
     fun listCompleted(): List<TodoItem> = queryTodos("deleted = 0 AND done = 1")
         .sortedByDescending { it.completedAt ?: it.updatedAt }
 
+    fun listDeleted(): List<TodoItem> = queryTodos("deleted = 1")
+        .sortedByDescending { it.updatedAt }
+        .take(120)
+
+    fun countVisibleChildren(parentId: String): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM todos WHERE deleted = 0 AND parent_id = ?",
+            arrayOf(parentId)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     private fun queryTodos(where: String): List<TodoItem> {
         val out = mutableListOf<TodoItem>()
         readableDatabase.rawQuery(
@@ -768,6 +781,35 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
             arrayOf(now, id)
         )
         pushOutbox("delete", JSONObject().apply { put("id", id) })
+    }
+
+    fun restoreDeletedLocal(id: String): TodoItem? {
+        val cur = getTodo(id) ?: return null
+        val alivePages = listPages().map { it.id }.toHashSet()
+        val effectivePage = cur.pageId?.takeIf { alivePages.contains(it) }
+        val now = maxOf(System.currentTimeMillis(), cur.updatedAt + 1)
+        val restored = cur.copy(deleted = false, pageId = effectivePage, updatedAt = now)
+        upsertTodo(restored)
+        if (cur.parentId == null) {
+            writableDatabase.execSQL(
+                "UPDATE todos SET deleted = 0, page_id = ?, updated_at = MAX(updated_at + 1, ?) WHERE parent_id = ? AND deleted = 1",
+                arrayOf(effectivePage, now, id)
+            )
+        } else {
+            writableDatabase.execSQL(
+                "UPDATE todos SET deleted = 0, page_id = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND deleted = 1",
+                arrayOf(effectivePage, now, cur.parentId)
+            )
+        }
+        pushOutbox(
+            "update",
+            JSONObject().apply {
+                put("id", restored.id)
+                put("deleted", false)
+                put("updated_at", restored.updatedAt)
+            }
+        )
+        return restored
     }
 
     private fun nextSortOrder(): Double {

@@ -725,7 +725,7 @@ impl Database {
         };
 
         // Sub-todos cannot move independently across pages; top-level todos cascade page_id to children
-        let (next_page_id, cascade_children) = if next_parent_id.is_some() {
+        let (mut next_page_id, cascade_children) = if next_parent_id.is_some() {
             (existing.page_id.clone(), false)
         } else {
             match req.page_id {
@@ -738,11 +738,32 @@ impl Database {
             }
         };
 
+        let next_deleted = req.deleted.unwrap_or(existing.deleted);
+        let restoring = existing.deleted && !next_deleted;
+
+        // If restoring a todo whose page was deleted, move it back to 默认 (NULL) so it is visible
+        if restoring {
+            if let Some(ref pid) = next_page_id {
+                let page_alive: bool = conn
+                    .query_row(
+                        "SELECT deleted = 0 FROM pages WHERE id = ?1 AND user_id = ?2",
+                        params![pid, user_id],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0)
+                    != 0;
+                if !page_alive {
+                    next_page_id = None;
+                }
+            }
+        }
+
         conn.execute(
             r#"
             UPDATE todos
-            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5, completed_at = ?6, parent_id = ?7, page_id = ?8
-            WHERE id = ?9 AND user_id = ?10
+            SET title = ?1, done = ?2, priority = ?3, sort_order = ?4, updated_at = ?5, completed_at = ?6, parent_id = ?7, page_id = ?8, deleted = ?9
+            WHERE id = ?10 AND user_id = ?11
             "#,
             params![
                 next_title,
@@ -753,12 +774,52 @@ impl Database {
                 next_completed_at,
                 next_parent_id,
                 next_page_id,
+                if next_deleted { 1 } else { 0 },
                 id,
                 user_id
             ],
         )?;
 
         let mut cascaded = Vec::new();
+        if restoring {
+            if next_parent_id.is_none() {
+                // Restoring a parent cascades restoration to all its deleted children
+                let mut child_ids = Vec::new();
+                {
+                    let mut stmt = conn.prepare(
+                        "SELECT id FROM todos WHERE parent_id = ?1 AND user_id = ?2 AND deleted = 1",
+                    )?;
+                    let rows = stmt.query_map(params![id, user_id], |r| r.get::<_, String>(0))?;
+                    for r in rows {
+                        child_ids.push(r?);
+                    }
+                }
+                if !child_ids.is_empty() {
+                    conn.execute(
+                        "UPDATE todos SET deleted = 0, page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE parent_id = ?3 AND user_id = ?4 AND deleted = 1",
+                        params![next_page_id, next_updated, id, user_id],
+                    )?;
+                    for cid in &child_ids {
+                        if let Ok(c) = fetch_todo(&conn, user_id, cid) {
+                            cascaded.push(c);
+                        }
+                    }
+                }
+            } else if let Some(ref pid) = next_parent_id {
+                // Restoring a child whose parent is deleted also restores the parent so the child stays visible
+                if let Ok(parent) = fetch_todo(&conn, user_id, pid) {
+                    if parent.deleted {
+                        conn.execute(
+                            "UPDATE todos SET deleted = 0, page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE id = ?3 AND user_id = ?4",
+                            params![next_page_id, next_updated, pid, user_id],
+                        )?;
+                        if let Ok(restored_parent) = fetch_todo(&conn, user_id, pid) {
+                            cascaded.push(restored_parent);
+                        }
+                    }
+                }
+            }
+        }
         if cascade_children {
             let mut child_ids = Vec::new();
             {

@@ -1048,7 +1048,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Delete item
+    // Restore soft-deleted item (and its sub-todos if parent, or parent if child)
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_restore_deleted_item(move |id| {
+            let ts = now_ms();
+            let Some(restored) = store.restore_deleted_local(id.as_str(), ts) else {
+                return;
+            };
+            store.push_outbox(&OutboxOp::Update {
+                id: restored.id,
+                req: UpdateTodoRequest {
+                    deleted: Some(false),
+                    updated_at: Some(restored.updated_at),
+                    ..Default::default()
+                },
+            });
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
+    // Delete item (parents with sub-todos require explicit confirmation dialog)
     {
         let weak = app.as_weak();
         let store = store.clone();
@@ -1057,6 +1085,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pin_exp = pinned_expanded.clone();
         let sync_tx = sync_tx.clone();
         app.on_delete_item(move |id| {
+            if let Some(item) = store.get_todo(id.as_str()) {
+                if item.parent_id.is_none() {
+                    let sub_cnt = store.count_visible_children(item.id.as_str());
+                    if sub_cnt > 0 {
+                        if let Some(win) = weak.upgrade() {
+                            win.set_todo_menu_open(false);
+                            win.set_tab_menu_open(false);
+                            win.set_delete_page_confirm_open(false);
+                            win.set_delete_todo_id(SharedString::from(&item.id));
+                            win.set_delete_todo_title(SharedString::from(format_preview(&item.title)));
+                            win.set_delete_todo_sub_count(sub_cnt as i32);
+                            win.set_delete_todo_confirm_open(true);
+                            apply_window_geometry(&win, &dock);
+                        }
+                        return;
+                    }
+                }
+            }
             store.mark_deleted(id.as_str(), now_ms());
             store.push_outbox(&OutboxOp::Delete {
                 id: id.to_string(),
@@ -1070,6 +1116,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = sync_tx.send(SyncCommand::FlushAndSync);
             if let Some(win) = weak.upgrade() {
                 refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        let sync_tx = sync_tx.clone();
+        app.on_confirm_delete_todo(move |id| {
+            if let Some(win) = weak.upgrade() {
+                win.set_delete_todo_confirm_open(false);
+            }
+            store.mark_deleted(id.as_str(), now_ms());
+            store.push_outbox(&OutboxOp::Delete {
+                id: id.to_string(),
+            });
+            {
+                let mut guard = pin_exp.lock().expect("pin_expanded lock");
+                if guard.remove(id.as_str()) {
+                    persist_pinned_expanded(&store, &guard);
+                }
+            }
+            let _ = sync_tx.send(SyncCommand::FlushAndSync);
+            if let Some(win) = weak.upgrade() {
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let dock = dock.clone();
+        app.on_cancel_delete_todo(move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_delete_todo_confirm_open(false);
+                apply_window_geometry(&win, &dock);
             }
         });
     }
@@ -2212,11 +2295,13 @@ fn cursor_in_window_logical(win: &AppWindow) -> Option<(f32, f32)> {
 fn close_all_popups(win: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let was_open = win.get_todo_menu_open()
         || win.get_tab_menu_open()
-        || win.get_delete_page_confirm_open();
+        || win.get_delete_page_confirm_open()
+        || win.get_delete_todo_confirm_open();
     win.set_todo_menu_open(false);
     win.set_todo_menu_move_open(false);
     win.set_tab_menu_open(false);
     win.set_delete_page_confirm_open(false);
+    win.set_delete_todo_confirm_open(false);
     if was_open {
         apply_window_geometry(win, dock);
     }
@@ -2875,6 +2960,7 @@ fn refresh_items_only(
         if d != last_date {
             completed_rows.push(UiCompletedRow {
                 is_header: true,
+                is_deleted: false,
                 date_label: SharedString::from(&d),
                 id: SharedString::new(),
                 preview: SharedString::new(),
@@ -2891,13 +2977,84 @@ fn refresh_items_only(
         };
         completed_rows.push(UiCompletedRow {
             is_header: false,
+            is_deleted: false,
             date_label: SharedString::new(),
             id: SharedString::from(&t.id),
             preview: SharedString::from(display),
         });
     }
 
-    app.set_completed_count(completed_raw.len() as i32);
+    // Append soft-deleted history right below completed items so users can scroll down & restore with 1 click
+    let valid_page_ids: HashSet<String> = custom_pages.iter().map(|p| p.id.clone()).collect();
+    let all_deleted = store.list_deleted();
+    let deleted_parent_ids: HashSet<String> = all_deleted
+        .iter()
+        .filter(|t| t.parent_id.is_none())
+        .map(|t| t.id.clone())
+        .collect();
+    let mut deleted_child_counts: HashMap<String, usize> = HashMap::new();
+    for t in &all_deleted {
+        if let Some(ref pid) = t.parent_id {
+            if deleted_parent_ids.contains(pid) {
+                *deleted_child_counts.entry(pid.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut deleted_entries: Vec<UiCompletedRow> = Vec::new();
+    for t in &all_deleted {
+        // Children whose parent was also deleted are grouped under the parent row (restoring parent restores the whole tree!)
+        if let Some(ref pid) = t.parent_id {
+            if deleted_parent_ids.contains(pid) {
+                continue;
+            }
+        }
+        let eff_page = match t.parent_id.as_ref().and_then(|pid| parent_pages.get(pid)) {
+            Some(p) if valid_page_ids.contains(p) => p.as_str(),
+            _ => match t.page_id.as_deref() {
+                Some(p) if valid_page_ids.contains(p) => p,
+                _ => "",
+            },
+        };
+        if eff_page != active_page_id {
+            continue;
+        }
+        let display = if let Some(ref pid) = t.parent_id {
+            match parent_titles.get(pid) {
+                Some(pname) => format!("{pname} / {}", t.title),
+                None => t.title.clone(),
+            }
+        } else {
+            let sub_cnt = deleted_child_counts.get(&t.id).copied().unwrap_or(0);
+            if sub_cnt > 0 {
+                format!("{}（含 {} 条子待办）", t.title, sub_cnt)
+            } else {
+                t.title.clone()
+            }
+        };
+        deleted_entries.push(UiCompletedRow {
+            is_header: false,
+            is_deleted: true,
+            date_label: SharedString::new(),
+            id: SharedString::from(&t.id),
+            preview: SharedString::from(display),
+        });
+        if deleted_entries.len() >= 30 {
+            break;
+        }
+    }
+    let deleted_display_cnt = deleted_entries.len();
+    if !deleted_entries.is_empty() {
+        completed_rows.push(UiCompletedRow {
+            is_header: true,
+            is_deleted: true,
+            date_label: SharedString::from("已删除"),
+            id: SharedString::new(),
+            preview: SharedString::new(),
+        });
+        completed_rows.extend(deleted_entries);
+    }
+
+    app.set_completed_count((completed_raw.len() + deleted_display_cnt) as i32);
     app.set_active_items(ModelRc::new(VecModel::from(active)));
     app.set_completed_rows(ModelRc::new(VecModel::from(completed_rows)));
 }
@@ -2952,7 +3109,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        294.0f32.max(st.custom_height_logical.unwrap_or(0.0))
+        342.0f32.max(st.custom_height_logical.unwrap_or(0.0))
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {
@@ -2993,7 +3150,10 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
         let raw = 70.0 + st.quick_bar_h.max(34.0) + active_h + fold_h + comp_h;
         raw.clamp(126.0, auto_max_h)
     };
-    let h_logical = if app.get_todo_menu_open() || app.get_delete_page_confirm_open() {
+    let h_logical = if app.get_todo_menu_open()
+        || app.get_delete_page_confirm_open()
+        || app.get_delete_todo_confirm_open()
+    {
         h_logical.max(244.0)
     } else if app.get_tab_menu_open() {
         h_logical.max(144.0)

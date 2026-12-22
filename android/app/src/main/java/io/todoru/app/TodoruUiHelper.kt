@@ -720,6 +720,67 @@ object TodoruUiHelper {
         )
     }
 
+    fun showDeleteTodoConfirmOverlay(
+        ctx: Context,
+        popupLayer: FrameLayout,
+        titleText: String,
+        subCount: Int,
+        onConfirm: () -> Unit
+    ) {
+        popupLayer.removeAllViews()
+        popupLayer.visibility = View.VISIBLE
+
+        val backdrop = FrameLayout(ctx).apply {
+            setBackgroundColor(Color.parseColor("#88000000"))
+            setOnClickListener { dismissPopup(popupLayer) }
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#FA1C2028", dp(ctx, 10).toFloat(), "#33FFFFFF", dp(ctx, 1))
+            val pad = dp(ctx, 12)
+            setPadding(pad, pad, pad, pad)
+            isClickable = true
+        }
+        val shortTitle = titleText.substringBefore('\n').take(24)
+        val title = TextView(ctx).apply {
+            text = "删除「$shortTitle」？"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+        val sub = TextView(ctx).apply {
+            text = "将连同旗下 $subCount 条子待办一起移入底部已删除历史（可随时恢复）。"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#FF9AA3B2"))
+            setPadding(0, dp(ctx, 6), 0, dp(ctx, 10))
+        }
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val cancelBtn = makeActionButton(ctx, "取消", "#18FFFFFF", "#FFD2D7E0", null) {
+            dismissPopup(popupLayer)
+        }
+        val okBtn = makeActionButton(ctx, "确认删除", "#44F25F5C", "#FFFFFFFF", "#66F25F5C") {
+            dismissPopup(popupLayer)
+            onConfirm()
+        }
+        row.addView(cancelBtn, LinearLayout.LayoutParams(0, dp(ctx, 34), 1f))
+        row.addView(okBtn, LinearLayout.LayoutParams(0, dp(ctx, 34), 1f).apply { marginStart = dp(ctx, 8) })
+
+        card.addView(title)
+        card.addView(sub)
+        card.addView(row)
+
+        backdrop.addView(
+            card,
+            FrameLayout.LayoutParams(dp(ctx, 240), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+        popupLayer.addView(
+            backdrop,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
     fun showTextInputOverlay(
         ctx: Context,
         popupLayer: FrameLayout,

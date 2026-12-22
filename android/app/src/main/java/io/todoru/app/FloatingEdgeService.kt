@@ -639,9 +639,23 @@ class FloatingEdgeService : Service() {
                 }
             },
             onDelete = {
-                store.deleteLocal(item.id)
-                refreshOverlayRows()
-                triggerSync(forceFull = false)
+                val subCnt = if (item.parentId == null) store.countVisibleChildren(item.id) else 0
+                val doDelete = {
+                    store.deleteLocal(item.id)
+                    refreshOverlayRows()
+                    triggerSync(forceFull = false)
+                }
+                if (subCnt > 0) {
+                    TodoruUiHelper.showDeleteTodoConfirmOverlay(
+                        ctx = this,
+                        popupLayer = popupLayer,
+                        titleText = item.title,
+                        subCount = subCnt,
+                        onConfirm = doDelete
+                    )
+                } else {
+                    doDelete()
+                }
             }
         )
     }

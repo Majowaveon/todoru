@@ -788,4 +788,113 @@ mod tests {
         assert!(sync.pages.is_empty());
         assert_eq!(sync.items.len(), 2); // only the 2 moved-to-default items remain
     }
+
+    #[tokio::test]
+    async fn delete_parent_cascades_and_restore_recovers_full_tree() {
+        let db = Database::open_in_memory().unwrap();
+        let (_, _, tok) = db.create_user("charlie", None, "pc").unwrap();
+        let app = router(AppState {
+            db,
+            hub: EventHub::new(),
+            bootstrap_limiter: Arc::new(Mutex::new(HashMap::new())),
+        });
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"title":"Parent project"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let parent: todoru_core::TodoItem =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"title":"Child task","parent_id":"{}"}}"#,
+                        parent.id
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Soft-delete parent (cascades to child)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/todos/{}", parent.id))
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Verify visible list is empty
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sync: SyncResponse =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(sync.items.is_empty());
+
+        // Restore parent via PATCH deleted=false -> restores BOTH parent and child
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/todos/{}", parent.id))
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"deleted":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/todos")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sync: SyncResponse =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(sync.items.len(), 2);
+        assert!(sync.items.iter().all(|t| !t.deleted));
+    }
 }

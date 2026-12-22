@@ -356,6 +356,98 @@ impl LocalStore {
         );
     }
 
+    pub fn count_visible_children(&self, parent_id: &str) -> usize {
+        let conn = self.conn.lock().expect("store lock");
+        conn.query_row(
+            "SELECT COUNT(*) FROM todos WHERE deleted = 0 AND parent_id = ?1",
+            params![parent_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    pub fn list_deleted(&self) -> Vec<TodoItem> {
+        let conn = self.conn.lock().expect("store lock");
+        let mut stmt = match conn.prepare(
+            r#"
+            SELECT id, title, done, priority, sort_order, created_at, updated_at, completed_at, parent_id, page_id, deleted
+            FROM todos
+            WHERE deleted = 1
+            ORDER BY updated_at DESC
+            LIMIT 120
+            "#,
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(TodoItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                done: r.get::<_, i64>(2)? != 0,
+                priority: r.get::<_, i64>(3)?.clamp(0, 2) as u8,
+                sort_order: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+                completed_at: r.get(7)?,
+                parent_id: r.get(8)?,
+                page_id: r.get(9)?,
+                deleted: r.get::<_, i64>(10)? != 0,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Restores a soft-deleted todo locally. If it is a parent, cascades restoration to its deleted children;
+    /// if it is a child whose parent is deleted, restores the parent as well.
+    pub fn restore_deleted_local(&self, id: &str, updated_at: i64) -> Option<TodoItem> {
+        let item = self.get_todo(id)?;
+        let conn = self.conn.lock().expect("store lock");
+
+        // If item's page was deleted, bring it back to 默认 (NULL) so it is visible
+        let effective_page = match &item.page_id {
+            Some(pid) => {
+                let alive: bool = conn
+                    .query_row(
+                        "SELECT deleted = 0 FROM pages WHERE id = ?1",
+                        params![pid],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0)
+                    != 0;
+                if alive { Some(pid.clone()) } else { None }
+            }
+            None => None,
+        };
+
+        let ts = updated_at.max(item.updated_at + 1);
+        let _ = conn.execute(
+            "UPDATE todos SET deleted = 0, page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE id = ?3",
+            params![effective_page, ts, id],
+        );
+
+        if item.parent_id.is_none() {
+            let _ = conn.execute(
+                "UPDATE todos SET deleted = 0, page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE parent_id = ?3 AND deleted = 1",
+                params![effective_page, ts, id],
+            );
+        } else if let Some(ref pid) = item.parent_id {
+            let _ = conn.execute(
+                "UPDATE todos SET deleted = 0, page_id = ?1, updated_at = MAX(updated_at + 1, ?2) WHERE id = ?3 AND deleted = 1",
+                params![effective_page, ts, pid],
+            );
+        }
+        drop(conn);
+        self.get_todo(id)
+    }
+
     pub fn clear_all_todos(&self) {
         let conn = self.conn.lock().expect("store lock");
         let _ = conn.execute("DELETE FROM todos", []);

@@ -97,6 +97,13 @@ enum Command {
         /// Short index from `todoru list` or full todo UUID
         target: String,
     },
+    /// List recently soft-deleted todos (trash history)
+    Trash,
+    /// Restore a soft-deleted todo (and its sub-todos if parent) by index from `todoru trash` or UUID prefix
+    Restore {
+        /// Short index from `todoru trash` or UUID prefix
+        target: String,
+    },
     /// Stream real-time SSE events from the server
     Watch,
     /// Check GitHub Releases and self-update the todoru CLI binary
@@ -543,6 +550,72 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
                 println!("- {id}");
+            }
+        }
+        Command::Trash => {
+            let cfg = load_cfg()?;
+            let client = build_client(&cfg)?;
+            let sync: SyncResponse = send_json(
+                client
+                    .get(format!("{}/api/todos?include_deleted=true", cfg.server_url))
+                    .bearer_auth(&cfg.token),
+            )
+            .await?;
+            let mut deleted: Vec<TodoItem> =
+                sync.items.into_iter().filter(|t| t.deleted).collect();
+            deleted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&deleted)?);
+            } else if deleted.is_empty() {
+                println!("(trash is empty)");
+            } else {
+                for (i, t) in deleted.iter().take(30).enumerate() {
+                    let sub_tag = if t.parent_id.is_some() { " [sub]" } else { "" };
+                    let first = t.title.lines().next().unwrap_or(&t.title);
+                    println!("{:>2}. {} {}{}", i + 1, &t.id[..8.min(t.id.len())], first, sub_tag);
+                }
+            }
+        }
+        Command::Restore { target } => {
+            let cfg = load_cfg()?;
+            let client = build_client(&cfg)?;
+            let sync: SyncResponse = send_json(
+                client
+                    .get(format!("{}/api/todos?include_deleted=true", cfg.server_url))
+                    .bearer_auth(&cfg.token),
+            )
+            .await?;
+            let mut deleted: Vec<TodoItem> =
+                sync.items.into_iter().filter(|t| t.deleted).collect();
+            deleted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            let id = if let Ok(idx) = target.parse::<usize>() {
+                deleted
+                    .get(idx.saturating_sub(1))
+                    .map(|t| t.id.clone())
+                    .ok_or_else(|| format!("trash index {idx} out of range"))?
+            } else {
+                deleted
+                    .iter()
+                    .find(|t| t.id == target || t.id.starts_with(&target))
+                    .map(|t| t.id.clone())
+                    .ok_or_else(|| format!("deleted todo '{target}' not found"))?
+            };
+            let req = UpdateTodoRequest {
+                deleted: Some(false),
+                updated_at: Some(now_ms()),
+                ..Default::default()
+            };
+            let item: TodoItem = send_json(
+                client
+                    .patch(format!("{}/api/todos/{id}", cfg.server_url))
+                    .bearer_auth(&cfg.token)
+                    .json(&req),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&item)?);
+            } else {
+                println!("↩ restored: {} ({})", item.title, item.id);
             }
         }
         Command::Watch => {
