@@ -8,8 +8,9 @@ mod updater;
 
 use crate::dock::{
     DEFAULT_W, DockEdge, INNER_HOVER_OPEN_MS, LEAVE_CLOSE_MS, MAX_W, MIN_H, MIN_W,
-    OUTER_HOVER_OPEN_MS, compute_drag_snap, compute_tucked_window_rect, docked_monitor,
-    is_cursor_in_expanded_keep_zone, is_cursor_in_tucked_trigger, is_inner_dock_edge,
+    OUTER_HOVER_OPEN_MS, compute_drag_snap, compute_drag_slot, compute_tucked_window_rect,
+    docked_monitor, is_cursor_in_expanded_keep_zone, is_cursor_in_tucked_trigger,
+    is_inner_dock_edge,
 };
 use crate::platform::{
     acquire_single_instance, apply_tool_window_style, copy_text_to_clipboard, get_cursor_pos,
@@ -2287,6 +2288,10 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
             return;
         }
         sess.active = true;
+        if !win.get_editing_id().is_empty() {
+            win.set_editing_id(SharedString::new());
+            win.set_editing_text(SharedString::new());
+        }
         win.set_dragging_todo_id(SharedString::from(&sess.id));
         win.set_drag_ghost_text(SharedString::from(&sess.title_preview));
     }
@@ -2329,14 +2334,15 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
     sess.target_tab_id = None;
     win.set_drag_hover_tab_id(SharedString::new());
 
-    // 2. Gentle list auto-scroll when dragging near top/bottom edge of list area
+    // 2. Gentle list auto-scroll when dragging near top/bottom edge of list area (strictly clamped!)
     let list_bottom = (win_h - *quick_bar_h - 8.0).max(LIST_TOP_LOGICAL + 40.0);
     if allow_autoscroll {
-        let cur_vy = win.get_list_viewport_y();
+        let min_vy = (win.get_list_view_height() - win.get_list_content_height()).min(0.0);
+        let cur_vy = win.get_list_viewport_y().clamp(min_vy, 0.0);
         if ly < LIST_TOP_LOGICAL + 20.0 && ly > TAB_BAR_BOTTOM_LOGICAL {
             win.set_list_viewport_y((cur_vy + 10.0).min(0.0));
         } else if ly > list_bottom - 20.0 && ly < win_h {
-            win.set_list_viewport_y(cur_vy - 10.0);
+            win.set_list_viewport_y((cur_vy - 10.0).max(min_vy));
         }
     }
 
@@ -2381,7 +2387,7 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
         }
     }
 
-    let mut slot_ys: Vec<f32> = Vec::new();
+    let mut other_spans: Vec<(f32, f32)> = Vec::new();
     if !sess.is_sub {
         // Group top-level rows with their expanded children into atomic blocks
         let mut blocks: Vec<(String, u8, f32, f32)> = Vec::new();
@@ -2403,53 +2409,32 @@ fn update_item_drag(win: &AppWindow, dock: &Rc<RefCell<DockState>>, allow_autosc
                 i += 1;
             }
         }
-        let others: Vec<&(String, u8, f32, f32)> = blocks
-            .iter()
-            .filter(|(id, prio, _, _)| *prio == sess.priority && *id != sess.id)
-            .collect();
-        if !others.is_empty() {
-            for b in &others {
-                slot_ys.push(b.2);
+        for (id, prio, top, bottom) in &blocks {
+            if *prio == sess.priority && *id != sess.id {
+                other_spans.push((*top, *bottom));
             }
-            slot_ys.push(others.last().unwrap().3);
         }
     } else {
         let pid = sess.parent_id.as_deref().unwrap_or("");
-        let others: Vec<&RowSpan> = rows
-            .iter()
-            .filter(|r| {
-                !r.is_sub_input
-                    && r.is_sub
-                    && r.parent_id == pid
-                    && r.priority == sess.priority
-                    && r.id != sess.id
-            })
-            .collect();
-        if !others.is_empty() {
-            for r in &others {
-                slot_ys.push(r.top);
+        for r in &rows {
+            if !r.is_sub_input
+                && r.is_sub
+                && r.parent_id == pid
+                && r.priority == sess.priority
+                && r.id != sess.id
+            {
+                other_spans.push((r.top, r.bottom));
             }
-            slot_ys.push(others.last().unwrap().bottom);
         }
     }
 
-    if slot_ys.is_empty() {
+    let Some((best_idx, insert_y)) = compute_drag_slot(&other_spans, content_y) else {
         sess.target_slot_idx = None;
         win.set_drag_insert_y(-100.0);
         return;
-    }
-
-    let mut best_idx = 0usize;
-    let mut best_dist = f32::MAX;
-    for (idx, sy) in slot_ys.iter().enumerate() {
-        let d = (sy - content_y).abs();
-        if d < best_dist {
-            best_dist = d;
-            best_idx = idx;
-        }
-    }
+    };
     sess.target_slot_idx = Some(best_idx);
-    win.set_drag_insert_y(slot_ys[best_idx]);
+    win.set_drag_insert_y(insert_y);
 }
 
 fn finish_item_drag(

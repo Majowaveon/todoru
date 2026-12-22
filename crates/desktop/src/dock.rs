@@ -219,6 +219,46 @@ pub fn compute_drag_snap(
     (final_x, clamped_y, next_edge)
 }
 
+/// Computes the target `(slot_idx, insert_line_y)` for dragging an item across
+/// `other_spans` (`(top, bottom)` of every other item/block in the same priority bucket).
+///
+/// Uses each target block's vertical midpoint as the crossing threshold so dragging tall
+/// multi-line todos up or down switches slots immediately upon crossing a neighbor's center,
+/// without sticking to the dragged item's original height or jumping prematurely.
+pub fn compute_drag_slot(other_spans: &[(f32, f32)], content_y: f32) -> Option<(usize, f32)> {
+    if other_spans.is_empty() {
+        return None;
+    }
+    let mut slot_idx = 0usize;
+    for &(top, bottom) in other_spans {
+        let mid = (top + bottom) * 0.5;
+        if content_y >= mid {
+            slot_idx += 1;
+        } else {
+            break;
+        }
+    }
+    let insert_y = if slot_idx == 0 {
+        other_spans[0].0
+    } else if slot_idx >= other_spans.len() {
+        other_spans[other_spans.len() - 1].1
+    } else {
+        let prev_bottom = other_spans[slot_idx - 1].1;
+        let next_top = other_spans[slot_idx].0;
+        if next_top - prev_bottom > 4.0 {
+            // Gap corresponds to the dragged item's own original position; anchor line to nearest edge
+            if (content_y - prev_bottom).abs() <= (next_top - content_y).abs() {
+                prev_bottom
+            } else {
+                next_top
+            }
+        } else {
+            (prev_bottom + next_top) * 0.5
+        }
+    };
+    Some((slot_idx, insert_y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +452,21 @@ mod tests {
             1.0,
             true
         ));
+    }
+
+    #[test]
+    fn tall_multiline_drag_switches_slots_at_neighbor_midpoints() {
+        // Layout: B [0..32], dragged tall A [33..153], C [154..254]
+        // other_spans = [B, C]
+        let others = vec![(0.0, 32.0), (154.0, 254.0)];
+        // Mid(B) = 16, Mid(C) = 204
+        // Nudging cursor up inside A (y=50) stays in slot 1 (original slot), does NOT jump above B
+        assert_eq!(compute_drag_slot(&others, 50.0).unwrap().0, 1);
+        // Crossing above B's center (y=15) switches to slot 0 (above B, line at 0.0)
+        assert_eq!(compute_drag_slot(&others, 15.0), Some((0, 0.0)));
+        // Cursor at top half of C (y=190 < 204) still stays in slot 1
+        assert_eq!(compute_drag_slot(&others, 190.0).unwrap().0, 1);
+        // Crossing below C's center (y=205 >= 204) switches to slot 2 (below C, line at 254.0)
+        assert_eq!(compute_drag_slot(&others, 205.0), Some((2, 254.0)));
     }
 }
