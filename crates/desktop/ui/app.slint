@@ -25,6 +25,10 @@ export struct UiTodo {
 export struct UiCompletedRow {
     is-header: bool,
     is-deleted: bool,
+    is-sub: bool,
+    sub-done: int,
+    sub-total: int,
+    expanded: bool,
     date-label: string,
     id: string,
     preview: string,
@@ -155,6 +159,7 @@ export component AppWindow inherits Window {
     in-out property <bool> sub-input-focused: false;
     in-out property <bool> auto-focus-sub-input: false;
     in-out property <string> expanded-parent-id: "";
+    in-out property <string> expanded-deleted-parent-id: "";
     in-out property <string> adding-sub-parent-id: "";
     in-out property <string> adding-sub-after-id: "";
     in-out property <string> editing-id: "";
@@ -236,6 +241,7 @@ export component AppWindow inherits Window {
     callback close-settings();
     callback toggle-completed();
     callback toggle-expand(string);
+    callback toggle-deleted-expand(string);
     callback toggle-pin-expand(string);
     callback start-add-sub(string, string);
     callback submit-new(string);
@@ -1758,7 +1764,22 @@ export component AppWindow inherits Window {
                                     visible: !crow.is-header;
                                     width: 100%;
                                     height: 100%;
+                                    mouse-cursor: (crow.is-deleted && !crow.is-sub && crow.sub-total > 0) ? pointer : default;
+                                    clicked => {
+                                        if (crow.is-deleted && !crow.is-sub && crow.sub-total > 0) {
+                                            root.toggle-deleted-expand(crow.id);
+                                        }
+                                    }
                                     moved => { root.panel-pointer-moved(); }
+                                }
+
+                                // Subtle vertical tree guide for expanded deleted children (matches active sub-todos)
+                                if !crow.is-header && crow.is-sub: Rectangle {
+                                    x: 11px;
+                                    y: 0px;
+                                    width: 1px;
+                                    height: parent.height;
+                                    background: #FFFFFF14;
                                 }
 
                                 Rectangle {
@@ -1770,7 +1791,7 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {
                                         width: parent.width;
                                         height: parent.height;
-                                        padding-left: 2px;
+                                        padding-left: crow.is-sub ? 18px : 2px;
                                         padding-right: 4px;
                                         spacing: 6px;
 
@@ -1865,8 +1886,23 @@ export component AppWindow inherits Window {
                                             }
                                         }
 
+                                        // Pure static n/m progress count for deleted parents with sub-todos (matches active parent rows)
+                                        if crow.is-deleted && !crow.is-sub && crow.sub-total > 0: Rectangle {
+                                            width: del-nm-txt.preferred-width + 4px;
+                                            height: 100%;
+
+                                            del-nm-txt := Text {
+                                                y: 0px;
+                                                height: 32px;
+                                                vertical-alignment: center;
+                                                font-size: 10.5px;
+                                                color: #9AA3B277;
+                                                text: crow.sub-done + "/" + crow.sub-total;
+                                            }
+                                        }
+
                                         Rectangle {
-                                            width: 22px;
+                                            width: crow.is-deleted ? 0px : 22px;
                                             height: 100%;
                                             background: transparent;
 

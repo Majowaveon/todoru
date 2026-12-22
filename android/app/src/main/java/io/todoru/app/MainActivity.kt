@@ -50,8 +50,7 @@ class MainActivity : Activity() {
             val expanded: Boolean = false,
             val pinExpanded: Boolean = false,
             val parentLabel: String? = null,
-            val isDeleted: Boolean = false,
-            val deletedSubCount: Int = 0
+            val isDeleted: Boolean = false
         ) : ListRow()
 
         data class DateHeader(val label: String) : ListRow()
@@ -65,6 +64,7 @@ class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var showCompleted = false
     private var expandedParentId: String? = null
+    private var expandedDeletedParentId: String? = null
     private var activePageId: String = ""
     private val dateFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
 
@@ -140,6 +140,7 @@ class MainActivity : Activity() {
                     activePageId = pid
                     store.setActivePageId(pid)
                     expandedParentId = null
+                    expandedDeletedParentId = null
                     render()
                     FloatingEdgeService.notifyRefresh(this)
                 }
@@ -699,18 +700,28 @@ class MainActivity : Activity() {
             expandedParentId = null
         }
 
-        // Collect soft-deleted history for this page so users can scroll down & restore anytime
+        // Collect soft-deleted history grouped by deletion date ("已删除 · MM-dd"),
+        // matching the exact expandable parent + indented sub-todo tree format of active items
         val validPageIds = pages.map { it.id }.toHashSet()
         val allDeleted = store.listDeleted()
         val deletedParentIds = allDeleted.filter { it.parentId == null }.map { it.id }.toHashSet()
-        val deletedChildCounts = HashMap<String, Int>()
+        val deletedChildrenMap = HashMap<String, MutableList<TodoItem>>()
         for (d in allDeleted) {
             val pid = d.parentId
             if (pid != null && deletedParentIds.contains(pid)) {
-                deletedChildCounts[pid] = (deletedChildCounts[pid] ?: 0) + 1
+                deletedChildrenMap.getOrPut(pid) { mutableListOf() }.add(d)
             }
         }
-        val deletedRows = mutableListOf<ListRow.Todo>()
+        deletedChildrenMap.values.forEach { kids ->
+            kids.sortWith(
+                compareBy<TodoItem> { it.done }
+                    .thenByDescending { it.priority }
+                    .thenBy { it.sortOrder }
+                    .thenBy { it.createdAt }
+            )
+        }
+
+        val deletedTopItems = mutableListOf<TodoItem>()
         for (d in allDeleted) {
             val pid = d.parentId
             if (pid != null && deletedParentIds.contains(pid)) continue
@@ -720,19 +731,11 @@ class MainActivity : Activity() {
                 else -> ""
             }
             if (effPage != activePageId) continue
-            val pLabel = pid?.let { parentTitles[it] }
-            val subCnt = if (pid == null) (deletedChildCounts[d.id] ?: 0) else 0
-            deletedRows.add(
-                ListRow.Todo(
-                    item = d,
-                    parentLabel = pLabel,
-                    isDeleted = true,
-                    deletedSubCount = subCnt
-                )
-            )
-            if (deletedRows.size >= 30) break
+            deletedTopItems.add(d)
+            if (deletedTopItems.size >= 30) break
         }
 
+        var expandedDelExists = false
         if (showCompleted) {
             var lastDate = ""
             for (c in completed) {
@@ -744,15 +747,48 @@ class MainActivity : Activity() {
                 val pLabel = c.parentId?.let { parentTitles[it] }
                 rows.add(ListRow.Todo(item = c, parentLabel = pLabel))
             }
-            if (deletedRows.isNotEmpty()) {
-                rows.add(ListRow.DateHeader("已删除"))
-                rows.addAll(deletedRows)
+            var lastDelDate = ""
+            for (d in deletedTopItems) {
+                val ds = dateFmt.format(Date(d.updatedAt))
+                if (ds != lastDelDate) {
+                    rows.add(ListRow.DateHeader("已删除 · $ds"))
+                    lastDelDate = ds
+                }
+                val pid = d.parentId
+                if (pid != null) {
+                    val pLabel = parentTitles[pid]
+                    rows.add(ListRow.Todo(item = d, parentLabel = pLabel, isDeleted = true))
+                } else {
+                    val kids = deletedChildrenMap[d.id]
+                    val subTotal = kids?.size ?: 0
+                    val subDone = kids?.count { it.done } ?: 0
+                    val isExp = subTotal > 0 && expandedDeletedParentId == d.id
+                    if (isExp) expandedDelExists = true
+                    rows.add(
+                        ListRow.Todo(
+                            item = d,
+                            isSub = false,
+                            subDone = subDone,
+                            subTotal = subTotal,
+                            expanded = isExp,
+                            isDeleted = true
+                        )
+                    )
+                    if (isExp) {
+                        kids?.forEach { kid ->
+                            rows.add(ListRow.Todo(item = kid, isSub = true, isDeleted = true))
+                        }
+                    }
+                }
             }
+        }
+        if (expandedDeletedParentId != null && !expandedDelExists) {
+            expandedDeletedParentId = null
         }
         adapter.submit(rows)
 
         val toggleBtn = findViewById<TextView>(R.id.btn_toggle_completed)
-        toggleBtn.visibility = if (completed.isNotEmpty() || deletedRows.isNotEmpty()) View.VISIBLE else View.GONE
+        toggleBtn.visibility = if (completed.isNotEmpty() || deletedTopItems.isNotEmpty()) View.VISIBLE else View.GONE
         toggleBtn.text = if (showCompleted) "▴" else "▾"
     }
 
@@ -821,18 +857,19 @@ class MainActivity : Activity() {
                         prio.setBackgroundColor(Color.TRANSPARENT)
                         check.setImageResource(R.drawable.ic_checkbox_unchecked)
                         check.alpha = 0.45f
-                        val displayText = when {
-                            row.parentLabel != null -> "${row.parentLabel} / ${item.title}"
-                            row.deletedSubCount > 0 -> "${item.title}（含 ${row.deletedSubCount} 条子待办）"
-                            else -> item.title
-                        }
-                        title.text = displayText
+                        title.text = if (row.parentLabel != null) "${row.parentLabel} / ${item.title}" else item.title
                         title.setTextColor(Color.parseColor("#44E6E8EC"))
                         title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
 
+                        val hasDeletedSubs = !row.isSub && row.subTotal > 0
                         badge.visibility = View.VISIBLE
-                        badge.text = "↩ 恢复"
-                        badge.setTextColor(Color.parseColor("#CC3FB950"))
+                        if (hasDeletedSubs) {
+                            badge.text = "${row.subDone}/${row.subTotal} · ↩"
+                            badge.setTextColor(Color.parseColor("#CC3FB950"))
+                        } else {
+                            badge.text = "↩ 恢复"
+                            badge.setTextColor(Color.parseColor("#CC3FB950"))
+                        }
                         addSubBtn.visibility = View.GONE
                         addSubBtn.setOnClickListener(null)
                         pinBtn.visibility = View.GONE
@@ -851,7 +888,14 @@ class MainActivity : Activity() {
                             view = view,
                             thresholdPx = dp(52),
                             onSwipeMenu = null,
-                            onTap = { doRestore() },
+                            onTap = {
+                                if (hasDeletedSubs) {
+                                    expandedDeletedParentId = if (expandedDeletedParentId == item.id) null else item.id
+                                    render()
+                                } else {
+                                    doRestore()
+                                }
+                            },
                             onDragStart = null,
                             onDragMove = null,
                             onDragEnd = null

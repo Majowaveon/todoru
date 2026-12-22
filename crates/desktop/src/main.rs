@@ -803,6 +803,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Toggle expanded deleted parent group inside bottom history section (inspect deleted sub-todos)
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        let dock = dock.clone();
+        let comp = completing_ids.clone();
+        let pin_exp = pinned_expanded.clone();
+        app.on_toggle_deleted_expand(move |id| {
+            if let Some(win) = weak.upgrade() {
+                let cur = win.get_expanded_deleted_parent_id().to_string();
+                if cur == id.as_str() {
+                    win.set_expanded_deleted_parent_id(SharedString::new());
+                } else {
+                    win.set_expanded_deleted_parent_id(id);
+                }
+                refresh_ui(&win, &store, &dock, &comp, &pin_exp);
+            }
+        });
+    }
+
     // Per-row thumbtack button: pin/unpin a parent group so it stays permanently expanded
     {
         let weak = app.as_weak();
@@ -1744,6 +1764,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 win.set_active_page_id(pid.clone());
                 store.set_meta("active_page_id", pid.as_str());
                 win.set_expanded_parent_id(SharedString::new());
+                win.set_expanded_deleted_parent_id(SharedString::new());
                 win.set_adding_sub_parent_id(SharedString::new());
                 win.set_adding_sub_after_id(SharedString::new());
                 win.set_list_viewport_y(0.0);
@@ -2961,6 +2982,10 @@ fn refresh_items_only(
             completed_rows.push(UiCompletedRow {
                 is_header: true,
                 is_deleted: false,
+                is_sub: false,
+                sub_done: 0,
+                sub_total: 0,
+                expanded: false,
                 date_label: SharedString::from(&d),
                 id: SharedString::new(),
                 preview: SharedString::new(),
@@ -2978,13 +3003,18 @@ fn refresh_items_only(
         completed_rows.push(UiCompletedRow {
             is_header: false,
             is_deleted: false,
+            is_sub: false,
+            sub_done: 0,
+            sub_total: 0,
+            expanded: false,
             date_label: SharedString::new(),
             id: SharedString::from(&t.id),
             preview: SharedString::from(display),
         });
     }
 
-    // Append soft-deleted history right below completed items so users can scroll down & restore with 1 click
+    // Append soft-deleted history grouped by deletion date ("已删除 · MM-dd"),
+    // using the exact same expandable parent + indented sub-todo tree format as active items!
     let valid_page_ids: HashSet<String> = custom_pages.iter().map(|p| p.id.clone()).collect();
     let all_deleted = store.list_deleted();
     let deleted_parent_ids: HashSet<String> = all_deleted
@@ -2992,17 +3022,28 @@ fn refresh_items_only(
         .filter(|t| t.parent_id.is_none())
         .map(|t| t.id.clone())
         .collect();
-    let mut deleted_child_counts: HashMap<String, usize> = HashMap::new();
+    let mut deleted_children_map: HashMap<String, Vec<&TodoItem>> = HashMap::new();
     for t in &all_deleted {
         if let Some(ref pid) = t.parent_id {
             if deleted_parent_ids.contains(pid) {
-                *deleted_child_counts.entry(pid.clone()).or_insert(0) += 1;
+                deleted_children_map.entry(pid.clone()).or_default().push(t);
             }
         }
     }
-    let mut deleted_entries: Vec<UiCompletedRow> = Vec::new();
+    for kids in deleted_children_map.values_mut() {
+        kids.sort_by(|a, b| {
+            a.done
+                .cmp(&b.done)
+                .then_with(|| b.priority.cmp(&a.priority))
+                .then_with(|| a.sort_order.total_cmp(&b.sort_order))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+        });
+    }
+
+    let expanded_del_pid = app.get_expanded_deleted_parent_id().to_string();
+    let mut expanded_del_exists = false;
+    let mut deleted_top_entries: Vec<&TodoItem> = Vec::new();
     for t in &all_deleted {
-        // Children whose parent was also deleted are grouped under the parent row (restoring parent restores the whole tree!)
         if let Some(ref pid) = t.parent_id {
             if deleted_parent_ids.contains(pid) {
                 continue;
@@ -3018,40 +3059,88 @@ fn refresh_items_only(
         if eff_page != active_page_id {
             continue;
         }
-        let display = if let Some(ref pid) = t.parent_id {
-            match parent_titles.get(pid) {
-                Some(pname) => format!("{pname} / {}", t.title),
-                None => t.title.clone(),
-            }
-        } else {
-            let sub_cnt = deleted_child_counts.get(&t.id).copied().unwrap_or(0);
-            if sub_cnt > 0 {
-                format!("{}（含 {} 条子待办）", t.title, sub_cnt)
-            } else {
-                t.title.clone()
-            }
-        };
-        deleted_entries.push(UiCompletedRow {
-            is_header: false,
-            is_deleted: true,
-            date_label: SharedString::new(),
-            id: SharedString::from(&t.id),
-            preview: SharedString::from(display),
-        });
-        if deleted_entries.len() >= 30 {
+        deleted_top_entries.push(t);
+        if deleted_top_entries.len() >= 30 {
             break;
         }
     }
-    let deleted_display_cnt = deleted_entries.len();
-    if !deleted_entries.is_empty() {
-        completed_rows.push(UiCompletedRow {
-            is_header: true,
-            is_deleted: true,
-            date_label: SharedString::from("已删除"),
-            id: SharedString::new(),
-            preview: SharedString::new(),
-        });
-        completed_rows.extend(deleted_entries);
+
+    let deleted_display_cnt = deleted_top_entries.len();
+    let mut last_del_date = String::new();
+    for t in deleted_top_entries {
+        let d = format_date_label(t.updated_at);
+        if d != last_del_date {
+            completed_rows.push(UiCompletedRow {
+                is_header: true,
+                is_deleted: true,
+                is_sub: false,
+                sub_done: 0,
+                sub_total: 0,
+                expanded: false,
+                date_label: SharedString::from(format!("已删除 · {d}")),
+                id: SharedString::new(),
+                preview: SharedString::new(),
+            });
+            last_del_date = d;
+        }
+        if let Some(ref pid) = t.parent_id {
+            let display = match parent_titles.get(pid) {
+                Some(pname) => format!("{pname} / {}", t.title),
+                None => t.title.clone(),
+            };
+            completed_rows.push(UiCompletedRow {
+                is_header: false,
+                is_deleted: true,
+                is_sub: false,
+                sub_done: 0,
+                sub_total: 0,
+                expanded: false,
+                date_label: SharedString::new(),
+                id: SharedString::from(&t.id),
+                preview: SharedString::from(display),
+            });
+        } else {
+            let kids = deleted_children_map.get(&t.id);
+            let sub_total = kids.map(|v| v.len() as i32).unwrap_or(0);
+            let sub_done = kids
+                .map(|v| v.iter().filter(|c| c.done).count() as i32)
+                .unwrap_or(0);
+            let is_exp = sub_total > 0 && expanded_del_pid == t.id;
+            if is_exp {
+                expanded_del_exists = true;
+            }
+            completed_rows.push(UiCompletedRow {
+                is_header: false,
+                is_deleted: true,
+                is_sub: false,
+                sub_done,
+                sub_total,
+                expanded: is_exp,
+                date_label: SharedString::new(),
+                id: SharedString::from(&t.id),
+                preview: SharedString::from(&t.title),
+            });
+            if is_exp {
+                if let Some(children) = kids {
+                    for c in children {
+                        completed_rows.push(UiCompletedRow {
+                            is_header: false,
+                            is_deleted: true,
+                            is_sub: true,
+                            sub_done: 0,
+                            sub_total: 0,
+                            expanded: false,
+                            date_label: SharedString::new(),
+                            id: SharedString::from(&c.id),
+                            preview: SharedString::from(&c.title),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if !expanded_del_pid.is_empty() && !expanded_del_exists {
+        app.set_expanded_deleted_parent_id(SharedString::new());
     }
 
     app.set_completed_count((completed_raw.len() + deleted_display_cnt) as i32);
