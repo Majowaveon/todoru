@@ -132,6 +132,7 @@ export component AppWindow inherits Window {
 
     callback set-theme-mode(bool);
     callback set-theme-accent(int);
+    callback set-bg-opacity(int);
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -329,18 +330,25 @@ export component AppWindow inherits Window {
             visible: !root.tucked;
             width: 100%;
             height: 100%;
-            background: Theme.bg;
-            border-radius: 0px;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-            clip: true;
+            background: transparent;
+
+            // Main clipped panel surface + 1px hairline border
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.bg;
+                border-radius: 0px;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                clip: true;
 
             property <bool> in-edit-focus: !root.settings-open && (root.editing-id != "" || root.adding-sub-parent-id != "");
 
-            // Subtle 16px technical dot-matrix background texture (zero-overhead tiled PNG)
+            // Subtle 16px technical dot-matrix background texture (scales cleanly with bg-alpha)
             Image {
                 width: 100%;
                 height: 100%;
+                opacity: Theme.bg-alpha;
                 source: Theme.is-dark ? @image-url("dot_grid_dark.png") : @image-url("dot_grid_light.png");
                 horizontal-tiling: repeat;
                 vertical-tiling: repeat;
@@ -398,9 +406,9 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // Minimal centered drag rail (zero decorative text)
+                            // Minimal left-aligned drag rail (hit area still spans full horizontal-stretch)
                             Rectangle {
-                                x: (parent.width - self.width) / 2;
+                                x: 2px;
                                 y: (parent.height - self.height) / 2;
                                 width: drag-area.has-hover ? 44px : 32px;
                                 height: 2px;
@@ -409,7 +417,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Borderless crisp Pin SVG icon
+                        // Borderless crisp Pin SVG icon (tilts 45° clockwise when pinned)
                         pin-btn := TouchArea {
                             width: 24px;
                             height: 24px;
@@ -431,7 +439,7 @@ export component AppWindow inherits Window {
                                     viewbox-width: 16;
                                     viewbox-height: 16;
                                     fill: Theme.accent-ink;
-                                    commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z";
+                                    commands: "M 10.1 1.6 L 14.4 5.9 L 10.8 8.0 L 10.8 12.2 L 8.0 9.4 L 3.0 13.0 L 6.6 8.0 L 3.8 5.2 L 8.0 5.2 Z";
                                 }
 
                                 if !root.pinned: Path {
@@ -481,14 +489,23 @@ export component AppWindow inherits Window {
                 }
 
                 // ==================== SETTINGS PANEL (kept mounted for focus tracking) ====================
-                VerticalLayout {
+                // Wrapped in a fixed-height clipped container with a bottom stretch spacer so
+                // tuck/un-tuck (26x96 -> WxH) NEVER stretches or corrupts Settings layout height.
+                Rectangle {
                     visible: root.settings-open;
-                    height: root.settings-open ? self.preferred-height : 0px;
-                    spacing: 9px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: root.settings-open ? 4px : 0px;
-                    padding-bottom: root.settings-open ? 10px : 0px;
+                    height: root.settings-open ? settings-col.preferred-height : 0px;
+                    clip: true;
+                    background: transparent;
+
+                    settings-col := VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: max(200px, parent.width);
+                        spacing: 9px;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 4px;
+                        padding-bottom: 10px;
 
                     // Sync status row (2px left signal bar, zero jargon)
                     Rectangle {
@@ -631,6 +648,122 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    // Background opacity control (0.0 ~ 1.0 in 0.1 / 10% steps; default 1.0 opaque)
+                    HorizontalLayout {
+                        height: 22px;
+                        spacing: 6px;
+
+                        Text {
+                            text: "不透明度";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+
+                        op-minus := TouchArea {
+                            width: 18px;
+                            height: 18px;
+                            y: 2px;
+                            mouse-cursor: pointer;
+                            clicked => { root.set-bg-opacity(max(0, Theme.bg-opacity-pct - 10)); }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                background: op-minus.has-hover ? Theme.row-hover : transparent;
+                                border-width: 1px;
+                                border-color: op-minus.has-hover ? Theme.accent-border : Theme.border-strong;
+
+                                Text {
+                                    text: "-";
+                                    font-size: 11px;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // 10-segment clickable / draggable stepped bar (10% per step)
+                        op-track := TouchArea {
+                            horizontal-stretch: 1;
+                            height: 18px;
+                            y: 2px;
+                            mouse-cursor: pointer;
+
+                            function apply-from-x(mx: length) {
+                                let ratio = clamp(mx / max(1px, self.width), 0.0, 1.0);
+                                let step = round(ratio * 10.0) * 10;
+                                root.set-bg-opacity(step);
+                            }
+
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    self.apply-from-x(self.mouse-x);
+                                }
+                            }
+                            moved => {
+                                root.panel-pointer-moved();
+                                if (self.pressed) {
+                                    self.apply-from-x(self.mouse-x);
+                                }
+                            }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                background: transparent;
+
+                                property <length> seg-gap: 2px;
+                                property <length> seg-w: max(2px, (parent.width - 9 * self.seg-gap) / 10);
+
+                                for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]: Rectangle {
+                                    x: idx * (parent.seg-w + parent.seg-gap);
+                                    y: 5px;
+                                    width: parent.seg-w;
+                                    height: 8px;
+                                    background: (idx + 1) * 10 <= Theme.bg-opacity-pct ? Theme.accent : Theme.border;
+                                }
+                            }
+                        }
+
+                        op-plus := TouchArea {
+                            width: 18px;
+                            height: 18px;
+                            y: 2px;
+                            mouse-cursor: pointer;
+                            clicked => { root.set-bg-opacity(min(100, Theme.bg-opacity-pct + 10)); }
+                            moved => { root.panel-pointer-moved(); }
+
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                background: op-plus.has-hover ? Theme.row-hover : transparent;
+                                border-width: 1px;
+                                border-color: op-plus.has-hover ? Theme.accent-border : Theme.border-strong;
+
+                                Text {
+                                    text: "+";
+                                    font-size: 11px;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: 24px;
+                            text: Theme.bg-opacity-pct >= 100 ? "1.0"
+                                : (Theme.bg-opacity-pct <= 0 ? "0.0" : ("0." + (Theme.bg-opacity-pct / 10)));
+                            font-size: 11px;
+                            color: Theme.text;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+
                     Rectangle { height: 1px; background: Theme.border; }
 
                     // Token URI input + clear checkbox + Export / Import CTA
@@ -715,7 +848,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 height: 100%;
                                 chamfer: 7px;
-                                primary: !root.cfg-saved-flash;
+                                primary: false;
                                 active-flash: root.cfg-saved-flash;
                                 label: root.cfg-saved-flash ? "已保存 ✓" : "导入并连接";
                                 clicked => { root.save-config(root.cfg-uri, root.import-clear-local); }
@@ -829,7 +962,7 @@ export component AppWindow inherits Window {
                             alignment: space-between;
 
                             Text {
-                                text: root.build-version;
+                                text: "版本号：" + root.build-version;
                                 font-size: 10.5px;
                                 color: Theme.text-dim;
                                 vertical-alignment: center;
@@ -854,6 +987,13 @@ export component AppWindow inherits Window {
                             font-weight: 600;
                         }
                     }
+                    }
+                }
+
+                // Bottom stretch spacer while Settings is open so outer VerticalLayout never stretches rows
+                if root.settings-open: Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
                 }
 
                 // ==================== PAGE TAB BAR (28px exact: y=30..58 -> TAB_BAR_BOTTOM_LOGICAL=58) ====================
@@ -1524,7 +1664,7 @@ export component AppWindow inherits Window {
                                                         viewbox-width: 16;
                                                         viewbox-height: 16;
                                                         fill: Theme.accent-ink;
-                                                        commands: "M 5 2 L 11 2 L 10 6 L 13 9 L 9 9 L 8 15 L 7 9 L 3 9 L 6 6 Z";
+                                                        commands: "M 10.1 1.6 L 14.4 5.9 L 10.8 8.0 L 10.8 12.2 L 8.0 9.4 L 3.0 13.0 L 6.6 8.0 L 3.8 5.2 L 8.0 5.2 Z";
                                                     }
 
                                                     if !item.pin-expanded && (row-hovered || is-editing): Path {
@@ -1906,64 +2046,63 @@ export component AppWindow inherits Window {
                             y: 7px;
                             width: parent.width - 14px;
                             height: parent.height - 14px;
-                            background: Theme.input-bg;
-                            border-width: 1px;
-                            border-color: Theme.accent-border;
+                            background: transparent;
 
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                background: Theme.input-bg;
+                                border-width: 1px;
+                                border-color: Theme.accent-border;
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    height: 100%;
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    spacing: 7px;
+
+                                    Text {
+                                        text: ">_";
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: Theme.accent-ink;
+                                        vertical-alignment: top;
+                                    }
+
+                                    quick-input := MultiLineInput {
+                                        horizontal-stretch: 1;
+                                        height: 100%;
+                                        font-size: 13px;
+                                        text-color: Theme.text;
+                                        allow-inner-scroll: true;
+                                        text <=> root.draft-text;
+                                        focus-changed(f) => {
+                                            if (f) {
+                                                root.commit-active-edit();
+                                                root.dismiss-sub-input(true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Drawn strictly on top of the 1px border for 100% symmetrical 4 corners
                             ViewfinderCorners {
                                 width: 100%;
                                 height: 100%;
                                 corner-color: Theme.accent-border;
                                 arm: 5px;
-                                thickness: 1.5px;
-                            }
-
-                            HorizontalLayout {
-                                width: 100%;
-                                height: 100%;
-                                padding-left: 8px;
-                                padding-right: 6px;
-                                padding-top: 4px;
-                                padding-bottom: 4px;
-                                spacing: 7px;
-
-                                Text {
-                                    text: ">_";
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    color: Theme.accent-ink;
-                                    vertical-alignment: top;
-                                }
-
-                                quick-input := MultiLineInput {
-                                    horizontal-stretch: 1;
-                                    height: 100%;
-                                    font-size: 13px;
-                                    text-color: Theme.text;
-                                    allow-inner-scroll: true;
-                                    text <=> root.draft-text;
-                                    focus-changed(f) => {
-                                        if (f) {
-                                            root.commit-active-edit();
-                                            root.dismiss-sub-input(true);
-                                        }
-                                    }
-                                }
+                                thickness: 2px;
                             }
                         }
                     }
                 }
             }
 
-            // Outer 4-corner Viewfinder Brackets in active Theme Accent color
-            ViewfinderCorners {
-                width: 100%;
-                height: 100%;
-                corner-color: Theme.accent-border;
-                arm: 8px;
-                thickness: 1.5px;
             }
-
             // ==================== DRAG GHOST BAR ====================
             if root.dragging-todo-id != "": ChamferBox {
                 x: 8px;
@@ -2647,6 +2786,15 @@ export component AppWindow inherits Window {
                     root.panel-pointer-moved();
                     if (self.active) { root.resize-move(6); }
                 }
+            }
+
+            // Outer 4-corner Viewfinder Brackets drawn strictly ON TOP of the 1px border (unclipped, symmetric 2px)
+            ViewfinderCorners {
+                width: 100%;
+                height: 100%;
+                corner-color: Theme.accent-border;
+                arm: 9px;
+                thickness: 2px;
             }
         }
     }

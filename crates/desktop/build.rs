@@ -191,6 +191,8 @@ fn generate_slint_tokens(path: &Path) -> String {
         .position(|a| a["id"].as_str() == Some(default_accent_str))
         .unwrap_or(0);
 
+    let default_opacity_pct = root["defaults"]["opacity_pct"].as_i64().unwrap_or(100).clamp(0, 100);
+
     let mut out = String::from(
         "// AUTO-GENERATED from design/theme-tokens.json by crates/desktop/build.rs\n\
          // Do not edit directly; update design/theme-tokens.json instead.\n\n\
@@ -201,9 +203,14 @@ fn generate_slint_tokens(path: &Path) -> String {
         if default_dark { "true" } else { "false" }
     ));
     out.push_str(&format!(
-        "    in-out property <int> accent-id: {};\n\n",
+        "    in-out property <int> accent-id: {};\n",
         default_accent_id
     ));
+    out.push_str(&format!(
+        "    in-out property <int> bg-opacity-pct: {};\n",
+        default_opacity_pct
+    ));
+    out.push_str("    out property <float> bg-alpha: clamp(bg-opacity-pct, 0, 100) / 100.0;\n\n");
 
     // Geometry tokens
     out.push_str(&format!(
@@ -227,13 +234,23 @@ fn generate_slint_tokens(path: &Path) -> String {
         geom["border_width"].as_f64().unwrap_or(1.0)
     ));
 
-    // Base palette tokens (dark / light reactive)
-    let base_keys = [
+    // Base palette tokens (dark / light reactive; main surfaces respect bg-alpha)
+    let alpha_keys = [
         ("bg", "bg"),
-        ("bg_solid", "bg-solid"),
         ("surface_1", "surface-1"),
         ("surface_2", "surface-2"),
         ("input_bg", "input-bg"),
+    ];
+    for (json_k, slint_k) in alpha_keys {
+        let d = str_at(dark, json_k);
+        let l = str_at(light, json_k);
+        out.push_str(&format!(
+            "    out property <color> {slint_k}: (is-dark ? {d} : {l}).with-alpha(bg-alpha);\n"
+        ));
+    }
+
+    let base_keys = [
+        ("bg_solid", "bg-solid"),
         ("menu_bg", "menu-bg"),
         ("row_hover", "row-hover"),
         ("row_editing", "row-editing"),

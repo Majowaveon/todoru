@@ -222,8 +222,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("magenta") => 1,
         _ => 0,
     };
+    let saved_opacity_pct: i32 = store
+        .get_meta("ui_bg_opacity_pct")
+        .and_then(|v| v.parse::<i32>().ok())
+        .map(|v| ((v.clamp(0, 100) + 5) / 10) * 10)
+        .unwrap_or(100);
     app.global::<Theme>().set_is_dark(saved_is_dark);
     app.global::<Theme>().set_accent_id(saved_accent_id);
+    app.global::<Theme>().set_bg_opacity_pct(saved_opacity_pct);
 
     app.set_dock_right(saved_edge != DockEdge::Left);
     app.set_pinned(saved_pinned);
@@ -539,8 +545,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         st.tucked = false;
                         st.leave_since = None;
                         drop(st);
-                        win.set_tucked(false);
                         apply_window_geometry(&win, &dock_poll);
+                        win.set_tucked(false);
                         apply_tool_window_style("todoru");
                     }
                     _ => {}
@@ -689,6 +695,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 win.global::<Theme>().set_accent_id(clamped);
                 let name = if clamped == 1 { "magenta" } else { "yellow" };
                 store.set_meta("ui_theme_accent", name);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        app.on_set_bg_opacity(move |pct| {
+            let snapped = ((pct.clamp(0, 100) + 5) / 10) * 10;
+            if let Some(win) = weak.upgrade() {
+                win.global::<Theme>().set_bg_opacity_pct(snapped);
+                store.set_meta("ui_bg_opacity_pct", &snapped.to_string());
             }
         });
     }
@@ -2288,8 +2306,8 @@ fn expand_window(app: &AppWindow, dock: &Rc<RefCell<DockState>>, hold_until_hove
         st.startup_hold = true;
     }
     drop(st);
-    app.set_tucked(false);
     apply_window_geometry(app, dock);
+    app.set_tucked(false);
     apply_tool_window_style("todoru");
 }
 
@@ -3234,7 +3252,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        356.0f32.max(st.custom_height_logical.unwrap_or(0.0))
+        376.0
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {

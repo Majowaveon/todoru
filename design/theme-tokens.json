@@ -2,7 +2,8 @@
   "version": "1.0",
   "defaults": {
     "mode": "dark",
-    "accent": "yellow"
+    "accent": "yellow",
+    "opacity_pct": 100
   },
   "geometry": {
     "radius_none": 0,
@@ -23,11 +24,11 @@
   },
   "bases": {
     "dark": {
-      "bg": "#18191BE6",
+      "bg": "#18191B",
       "bg_solid": "#18191BF5",
-      "surface_1": "#202226D9",
-      "surface_2": "#26282CE8",
-      "input_bg": "#121316E6",
+      "surface_1": "#202226",
+      "surface_2": "#26282C",
+      "input_bg": "#121316",
       "menu_bg": "#1A1C20F7",
       "row_hover": "#FFFFFF0E",
       "row_editing": "#FFFFFF16",
@@ -47,11 +48,11 @@
       "cyan_border": "#14FFB866"
     },
     "light": {
-      "bg": "#F2F4F7E6",
+      "bg": "#F2F4F7",
       "bg_solid": "#F2F4F7F7",
-      "surface_1": "#E8EBF0E0",
-      "surface_2": "#DFE3EAEB",
-      "input_bg": "#FFFFFFEE",
+      "surface_1": "#E8EBF0",
+      "surface_2": "#DFE3EA",
+      "input_bg": "#FFFFFF",
       "menu_bg": "#F7F8FAF7",
       "row_hover": "#1B1C1E0C",
       "row_editing": "#1B1C1E14",
