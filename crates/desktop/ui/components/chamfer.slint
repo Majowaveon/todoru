@@ -1,0 +1,127 @@
+import { Theme } from "generated_tokens.slint";
+
+// 45-degree bottom-right chamfered vector box (exact pixel geometry at any width/height)
+export component ChamferBox inherits Rectangle {
+    in property <length> chamfer: Theme.chamfer-sm;
+    in property <color> fill-color: Theme.surface-1;
+    in property <color> stroke-color: Theme.border-strong;
+    in property <length> stroke-w: 1px;
+
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: max(1, root.width / 1px);
+        viewbox-height: max(1, root.height / 1px);
+        fill: root.fill-color;
+        stroke: root.stroke-color;
+        stroke-width: root.stroke-w;
+
+        MoveTo { x: 0.5; y: 0.5; }
+        LineTo { x: max(1, root.width / 1px - 0.5); y: 0.5; }
+        LineTo { x: max(1, root.width / 1px - 0.5); y: max(1, root.height / 1px - root.chamfer / 1px); }
+        LineTo { x: max(1, root.width / 1px - root.chamfer / 1px); y: max(1, root.height / 1px - 0.5); }
+        LineTo { x: 0.5; y: max(1, root.height / 1px - 0.5); }
+        Close {}
+    }
+
+    @children
+}
+
+// Industrial 45-degree chamfered button: primary (accent fill), secondary (wireframe), danger
+export component ChamferButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active-flash: false;
+    in property <length> chamfer: 6px;
+    in property <length> font-size: 11px;
+    out property <bool> hovered: ta.has-hover;
+
+    callback clicked();
+    callback pointer-moved();
+
+    background: transparent;
+
+    ChamferBox {
+        width: 100%;
+        height: 100%;
+        chamfer: root.chamfer;
+        fill-color: root.active-flash ? Theme.cyan-soft
+            : (root.primary ? Theme.accent
+                : (root.danger ? (ta.has-hover ? Theme.prio-urgent-bg : Theme.prio-urgent-hover)
+                    : (ta.has-hover ? Theme.surface-2 : Theme.surface-1)));
+        stroke-color: root.active-flash ? Theme.cyan-border
+            : (root.primary ? Theme.accent-border
+                : (root.danger ? Theme.prio-urgent-border
+                    : (ta.has-hover ? Theme.accent-border : Theme.border-strong)));
+        stroke-w: 1px;
+    }
+
+    // Subtle press/hover darkener overlay on primary solid button
+    if root.primary && ta.has-hover: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000018;
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        font-size: root.font-size;
+        font-weight: root.primary ? 700 : 500;
+        color: root.active-flash ? Theme.cyan
+            : (root.primary ? Theme.on-accent
+                : (root.danger ? Theme.prio-urgent : Theme.text));
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        moved => { root.pointer-moved(); }
+    }
+}
+
+// Sharp 45-degree chamfered 14x14 precision checkbox (replaces soft circles)
+export component ChamferCheckMark inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> hovered: false;
+    in property <bool> has-partial-progress: false;
+    in property <bool> all-sub-done: false;
+
+    width: 14px;
+    height: 14px;
+    background: transparent;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        fill: root.checked ? Theme.cyan : transparent;
+        stroke: root.checked ? Theme.cyan
+            : (root.hovered ? Theme.accent-border
+                : (root.all-sub-done ? Theme.cyan : Theme.border-strong));
+        stroke-width: 1.3px;
+        commands: "M 0.8 0.8 L 13.2 0.8 L 13.2 9.8 L 9.8 13.2 L 0.8 13.2 Z";
+    }
+
+    if root.checked || root.hovered: Path {
+        x: 2px;
+        y: 2px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: root.checked ? #141517 : Theme.accent-ink;
+        stroke-width: 1.8px;
+        fill: transparent;
+        commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.2";
+    }
+}

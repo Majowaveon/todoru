@@ -4,6 +4,10 @@ Read this document before modifying `crates/desktop`, `crates/server`, or `andro
 
 ## 1. Desktop (`crates/desktop`) Guardrails
 
+### Cross-Platform Design Tokens & Endfield Desktop UI (`design/theme-tokens.json`, `crates/desktop/ui/components/`)
+- **Single Source of Truth**: `design/theme-tokens.json` defines Dark/Light 90%-opacity bases (`#18191BE6` / `#F2F4F7E6`), accent presets (`yellow` `#E6E71D`, `magenta` `#FF2A85`), geometry, and semantic colors. `crates/desktop/build.rs` generates `OUT_DIR/generated_tokens.slint` (`export global Theme`) and 16×16 dot-grid tiles (`dot_grid_dark.png`, `dot_grid_light.png`) at build time.
+- **No Nested Inline Edit Scrollbars**: Inline `edit-input` and `sub-input` set `allow-inner-scroll: false` and expand to full content height (`max(32px, edit-content-h + 14px)`) so only the single outer list scrolls.
+
 ### Chinese Font Fallback (Slint Software Renderer)
 - **Pitfall**: Without `default-font-family`, Slint's software renderer (`parley` / `fontique`) on Windows falls back to a Japanese font, dropping Simplified-Chinese-only glyphs (e.g., `导`, `证`, `书`, `选`, `连`, `动`).
 - **Rule**: Keep `default-font-family: "Microsoft YaHei UI";` on `AppWindow` in `crates/desktop/ui/app.slint`.

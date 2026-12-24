@@ -1,0 +1,100 @@
+{
+  "version": "1.0",
+  "defaults": {
+    "mode": "dark",
+    "accent": "yellow"
+  },
+  "geometry": {
+    "radius_none": 0,
+    "radius_micro": 1,
+    "chamfer_sm": 5,
+    "chamfer_md": 8,
+    "border_width": 1
+  },
+  "semantic": {
+    "prio_high": "#F5A623",
+    "prio_high_bg": "#F5A62333",
+    "prio_high_hover": "#F5A62322",
+    "prio_urgent": "#F25F5C",
+    "prio_urgent_bg": "#F25F5C33",
+    "prio_urgent_hover": "#F25F5C24",
+    "prio_urgent_border": "#F25F5C99",
+    "scrim": "#00000099"
+  },
+  "bases": {
+    "dark": {
+      "bg": "#18191BE6",
+      "bg_solid": "#18191BF5",
+      "surface_1": "#202226D9",
+      "surface_2": "#26282CE8",
+      "input_bg": "#121316E6",
+      "menu_bg": "#1A1C20F7",
+      "row_hover": "#FFFFFF0E",
+      "row_editing": "#FFFFFF16",
+      "border": "#32353B",
+      "border_subtle": "#27292E",
+      "border_strong": "#4E535D",
+      "corner": "#8E94A0",
+      "text": "#ECEEF2",
+      "text_muted": "#989EA8",
+      "text_dim": "#686E78",
+      "text_done": "#ECEEF258",
+      "text_deleted": "#ECEEF244",
+      "guide_line": "#FFFFFF20",
+      "hazard_alt": "#18191B",
+      "cyan": "#14FFB8",
+      "cyan_soft": "#14FFB81F",
+      "cyan_border": "#14FFB866"
+    },
+    "light": {
+      "bg": "#F2F4F7E6",
+      "bg_solid": "#F2F4F7F7",
+      "surface_1": "#E8EBF0E0",
+      "surface_2": "#DFE3EAEB",
+      "input_bg": "#FFFFFFEE",
+      "menu_bg": "#F7F8FAF7",
+      "row_hover": "#1B1C1E0C",
+      "row_editing": "#1B1C1E14",
+      "border": "#C5CCD7",
+      "border_subtle": "#D5DBE3",
+      "border_strong": "#8A92A0",
+      "corner": "#1B1C1E",
+      "text": "#1B1C1E",
+      "text_muted": "#525862",
+      "text_dim": "#7B828F",
+      "text_done": "#1B1C1E66",
+      "text_deleted": "#1B1C1E4D",
+      "guide_line": "#1B1C1E24",
+      "hazard_alt": "#1B1C1E",
+      "cyan": "#009E6D",
+      "cyan_soft": "#009E6D1E",
+      "cyan_border": "#009E6D66"
+    }
+  },
+  "accents": [
+    {
+      "id": "yellow",
+      "label": "终末地黄",
+      "fill": "#E6E71D",
+      "on_fill": "#141517",
+      "ink_dark": "#E6E71D",
+      "ink_light": "#7A7B00",
+      "border_dark": "#E6E71D",
+      "border_light": "#9A9B00",
+      "soft_dark": "#E6E71D20",
+      "soft_light": "#E6E71D48"
+    },
+    {
+      "id": "magenta",
+      "label": "激光品红",
+      "fill": "#FF2A85",
+      "on_fill": "#FFFFFF",
+      "ink_dark": "#FF2A85",
+      "ink_light": "#C81463",
+      "border_dark": "#FF2A85",
+      "border_light": "#D81B6F",
+      "soft_dark": "#FF2A8524",
+      "soft_light": "#FF2A851C"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+import { Theme } from "generated_tokens.slint";
+
+// Crisp 1px L-shaped viewfinder corner brackets (zero anti-aliasing blur on any DPI)
+export component ViewfinderCorners inherits Rectangle {
+    in property <color> corner-color: Theme.corner;
+    in property <length> arm: 6px;
+    in property <length> thickness: 1px;
+
+    background: transparent;
+
+    // Top-left
+    Rectangle { x: 0px; y: 0px; width: root.arm; height: root.thickness; background: root.corner-color; }
+    Rectangle { x: 0px; y: 0px; width: root.thickness; height: root.arm; background: root.corner-color; }
+
+    // Top-right
+    Rectangle { x: parent.width - root.arm; y: 0px; width: root.arm; height: root.thickness; background: root.corner-color; }
+    Rectangle { x: parent.width - root.thickness; y: 0px; width: root.thickness; height: root.arm; background: root.corner-color; }
+
+    // Bottom-left
+    Rectangle { x: 0px; y: parent.height - root.thickness; width: root.arm; height: root.thickness; background: root.corner-color; }
+    Rectangle { x: 0px; y: parent.height - root.arm; width: root.thickness; height: root.arm; background: root.corner-color; }
+
+    // Bottom-right
+    Rectangle { x: parent.width - root.arm; y: parent.height - root.thickness; width: root.arm; height: root.thickness; background: root.corner-color; }
+    Rectangle { x: parent.width - root.thickness; y: parent.height - root.arm; width: root.thickness; height: root.arm; background: root.corner-color; }
+}

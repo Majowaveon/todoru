@@ -183,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tab_drag: None,
         suppress_click_until: None,
         row_heights: HashMap::new(),
-        quick_bar_h: 34.0,
+        quick_bar_h: 42.0,
     }));
 
     // Restore last selected page (falls back to "" = 默认 if deleted)
@@ -212,6 +212,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved_update_proxy = store
         .get_meta("update_proxy")
         .unwrap_or_else(|| "127.0.0.1:7890".to_string());
+
+    // Restore persisted Endfield UI Theme tokens (defaults: dark + Endfield yellow)
+    let saved_is_dark = store
+        .get_meta("ui_theme_mode")
+        .map(|v| v != "light")
+        .unwrap_or(true);
+    let saved_accent_id: i32 = match store.get_meta("ui_theme_accent").as_deref() {
+        Some("magenta") => 1,
+        _ => 0,
+    };
+    app.global::<Theme>().set_is_dark(saved_is_dark);
+    app.global::<Theme>().set_accent_id(saved_accent_id);
 
     app.set_dock_right(saved_edge != DockEdge::Left);
     app.set_pinned(saved_pinned);
@@ -657,6 +669,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ==================== UI CALLBACKS ====================
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        app.on_set_theme_mode(move |is_dark| {
+            if let Some(win) = weak.upgrade() {
+                win.global::<Theme>().set_is_dark(is_dark);
+                store.set_meta("ui_theme_mode", if is_dark { "dark" } else { "light" });
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        app.on_set_theme_accent(move |accent_id| {
+            let clamped = accent_id.clamp(0, 1);
+            if let Some(win) = weak.upgrade() {
+                win.global::<Theme>().set_accent_id(clamped);
+                let name = if clamped == 1 { "magenta" } else { "yellow" };
+                store.set_meta("ui_theme_accent", name);
+            }
+        });
+    }
+
     {
         let weak = app.as_weak();
         let dock = dock.clone();
@@ -3198,7 +3234,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        342.0f32.max(st.custom_height_logical.unwrap_or(0.0))
+        356.0f32.max(st.custom_height_logical.unwrap_or(0.0))
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {
