@@ -192,6 +192,7 @@ fn generate_slint_tokens(path: &Path) -> String {
         .unwrap_or(0);
 
     let default_opacity_pct = root["defaults"]["opacity_pct"].as_i64().unwrap_or(100).clamp(0, 100);
+    let default_show_decor = root["defaults"]["show_decor"].as_bool().unwrap_or(false);
 
     let mut out = String::from(
         "// AUTO-GENERATED from design/theme-tokens.json by crates/desktop/build.rs\n\
@@ -209,6 +210,10 @@ fn generate_slint_tokens(path: &Path) -> String {
     out.push_str(&format!(
         "    in-out property <int> bg-opacity-pct: {};\n",
         default_opacity_pct
+    ));
+    out.push_str(&format!(
+        "    in-out property <bool> show-decor: {};\n",
+        if default_show_decor { "true" } else { "false" }
     ));
     out.push_str("    out property <float> bg-alpha: clamp(bg-opacity-pct, 0, 100) / 100.0;\n\n");
 

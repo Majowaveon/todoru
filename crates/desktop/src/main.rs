@@ -227,9 +227,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse::<i32>().ok())
         .map(|v| ((v.clamp(0, 100) + 5) / 10) * 10)
         .unwrap_or(100);
+    let saved_show_decor = store
+        .get_meta("ui_show_decor")
+        .map(|v| v == "1")
+        .unwrap_or(false);
     app.global::<Theme>().set_is_dark(saved_is_dark);
     app.global::<Theme>().set_accent_id(saved_accent_id);
     app.global::<Theme>().set_bg_opacity_pct(saved_opacity_pct);
+    app.global::<Theme>().set_show_decor(saved_show_decor);
 
     app.set_dock_right(saved_edge != DockEdge::Left);
     app.set_pinned(saved_pinned);
@@ -707,6 +712,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(win) = weak.upgrade() {
                 win.global::<Theme>().set_bg_opacity_pct(snapped);
                 store.set_meta("ui_bg_opacity_pct", &snapped.to_string());
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let store = store.clone();
+        app.on_toggle_show_decor(move || {
+            if let Some(win) = weak.upgrade() {
+                let next = !win.global::<Theme>().get_show_decor();
+                win.global::<Theme>().set_show_decor(next);
+                store.set_meta("ui_show_decor", if next { "1" } else { "0" });
             }
         });
     }
@@ -3252,7 +3269,7 @@ fn apply_window_geometry(app: &AppWindow, dock: &Rc<RefCell<DockState>>) {
     let auto_max_h = (mon_h_logical * 0.50).max(220.0);
 
     let h_logical: f32 = if app.get_settings_open() {
-        376.0
+        408.0
     } else if let Some(custom_h) = st.custom_height_logical {
         custom_h.clamp(MIN_H, (mon_h_logical * 0.88).max(260.0))
     } else {

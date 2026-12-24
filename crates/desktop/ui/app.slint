@@ -133,6 +133,7 @@ export component AppWindow inherits Window {
     callback set-theme-mode(bool);
     callback set-theme-accent(int);
     callback set-bg-opacity(int);
+    callback toggle-show-decor();
 
     callback capsule-clicked();
     callback panel-pointer-moved();
@@ -344,15 +345,15 @@ export component AppWindow inherits Window {
 
             property <bool> in-edit-focus: !root.settings-open && (root.editing-id != "" || root.adding-sub-parent-id != "");
 
-            // Subtle 16px technical dot-matrix background texture (scales cleanly with bg-alpha)
-            Image {
-                width: 100%;
-                height: 100%;
-                opacity: Theme.bg-alpha;
-                source: Theme.is-dark ? @image-url("dot_grid_dark.png") : @image-url("dot_grid_light.png");
-                horizontal-tiling: repeat;
-                vertical-tiling: repeat;
-            }
+                // Optional 16px technical dot-matrix background texture (toggled in Settings, default OFF)
+                if Theme.show-decor: Image {
+                    width: 100%;
+                    height: 100%;
+                    opacity: Theme.bg-alpha;
+                    source: Theme.is-dark ? @image-url("dot_grid_dark.png") : @image-url("dot_grid_light.png");
+                    horizontal-tiling: repeat;
+                    vertical-tiling: repeat;
+                }
 
             // Ultra-thin 2px top accent laser line ONLY during inline edit / sub-input
             if in-edit-focus: Rectangle {
@@ -439,7 +440,7 @@ export component AppWindow inherits Window {
                                     viewbox-width: 16;
                                     viewbox-height: 16;
                                     fill: Theme.accent-ink;
-                                    commands: "M 10.1 1.6 L 14.4 5.9 L 10.8 8.0 L 10.8 12.2 L 8.0 9.4 L 3.0 13.0 L 6.6 8.0 L 3.8 5.2 L 8.0 5.2 Z";
+                                    commands: "M 9.8 1.2 L 14.8 6.2 L 13.3 7.7 L 8.3 2.7 Z M 7.5 3.8 L 12.2 8.5 L 10.5 12.5 L 7.6 9.6 L 3.2 14.0 L 2.0 12.8 L 6.4 8.4 L 3.5 5.5 Z";
                                 }
 
                                 if !root.pinned: Path {
@@ -457,7 +458,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Borderless crisp 6-tooth Gear Settings icon
+                        // G3 Precision dual-rail hardware fader Settings icon
                         gear-btn := TouchArea {
                             width: 24px;
                             height: 24px;
@@ -471,17 +472,19 @@ export component AppWindow inherits Window {
                                 height: 100%;
                                 background: gear-btn.has-hover ? Theme.row-hover : transparent;
 
-                                Path {
+                                Rectangle {
                                     x: 5px;
                                     y: 5px;
                                     width: 14px;
                                     height: 14px;
-                                    viewbox-width: 16;
-                                    viewbox-height: 16;
-                                    stroke: root.settings-open ? Theme.accent-ink : (gear-btn.has-hover ? Theme.text : Theme.text-muted);
-                                    stroke-width: 1.3px;
-                                    fill: transparent;
-                                    commands: "M 6.5 1.3 L 9.5 1.3 L 10.0 3.4 L 11.8 4.4 L 13.8 3.5 L 15.2 6.1 L 13.4 7.3 L 13.4 8.7 L 15.2 9.9 L 13.8 12.5 L 11.8 11.6 L 10.0 12.6 L 9.5 14.7 L 6.5 14.7 L 6.0 12.6 L 4.2 11.6 L 2.2 12.5 L 0.8 9.9 L 2.6 8.7 L 2.6 7.3 L 0.8 6.1 L 2.2 3.5 L 4.2 4.4 L 6.0 3.4 Z M 8 5.6 A 2.4 2.4 0 1 0 8 10.4 A 2.4 2.4 0 1 0 8 5.6 Z";
+                                    background: transparent;
+
+                                    property <color> ic: root.settings-open ? Theme.accent-ink : (gear-btn.has-hover ? Theme.text : Theme.text-muted);
+
+                                    Rectangle { x: 1px; y: 3.5px; width: 12px; height: 1.5px; background: parent.ic; opacity: 0.45; }
+                                    Rectangle { x: 3px; y: 1.5px; width: 3.5px; height: 5.5px; background: parent.ic; }
+                                    Rectangle { x: 1px; y: 9.5px; width: 12px; height: 1.5px; background: parent.ic; opacity: 0.45; }
+                                    Rectangle { x: 7.5px; y: 7.5px; width: 3.5px; height: 5.5px; background: parent.ic; }
                                 }
                             }
                         }
@@ -761,6 +764,30 @@ export component AppWindow inherits Window {
                             color: Theme.text;
                             horizontal-alignment: right;
                             vertical-alignment: center;
+                        }
+                    }
+
+                    // Toggle: dot-matrix background & outer 4-corner viewfinder brackets (default OFF)
+                    decor-row := TouchArea {
+                        height: 22px;
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-show-decor(); }
+                        moved => { root.panel-pointer-moved(); }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: "点阵与取景框";
+                                font-size: 11.5px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+
+                            MechToggle {
+                                y: 3px;
+                                checked: Theme.show-decor;
+                            }
                         }
                     }
 
@@ -1257,11 +1284,10 @@ export component AppWindow inherits Window {
                                     y: 5px;
                                     width: 12px;
                                     height: 12px;
-                                    viewbox-width: 12;
-                                    viewbox-height: 12;
-                                    stroke: add-tab-btn.has-hover ? Theme.accent-ink : Theme.text-muted;
-                                    stroke-width: 1.5px;
-                                    commands: "M 6 1.5 L 6 10.5 M 1.5 6 L 10.5 6";
+                                    viewbox-width: 16;
+                                    viewbox-height: 16;
+                                    fill: add-tab-btn.has-hover ? Theme.accent-ink : Theme.text-muted;
+                                    commands: "M 6.8 1.8 L 9.2 1.8 L 9.2 6.8 L 14.2 6.8 L 14.2 9.2 L 9.2 9.2 L 9.2 14.2 L 6.8 14.2 L 6.8 9.2 L 1.8 9.2 L 1.8 6.8 L 6.8 6.8 Z";
                                 }
                             }
                         }
@@ -1664,7 +1690,7 @@ export component AppWindow inherits Window {
                                                         viewbox-width: 16;
                                                         viewbox-height: 16;
                                                         fill: Theme.accent-ink;
-                                                        commands: "M 10.1 1.6 L 14.4 5.9 L 10.8 8.0 L 10.8 12.2 L 8.0 9.4 L 3.0 13.0 L 6.6 8.0 L 3.8 5.2 L 8.0 5.2 Z";
+                                                        commands: "M 9.8 1.2 L 14.8 6.2 L 13.3 7.7 L 8.3 2.7 Z M 7.5 3.8 L 12.2 8.5 L 10.5 12.5 L 7.6 9.6 L 3.2 14.0 L 2.0 12.8 L 6.4 8.4 L 3.5 5.5 Z";
                                                     }
 
                                                     if !item.pin-expanded && (row-hovered || is-editing): Path {
@@ -1708,11 +1734,10 @@ export component AppWindow inherits Window {
                                                         y: 10px;
                                                         width: 12px;
                                                         height: 12px;
-                                                        viewbox-width: 12;
-                                                        viewbox-height: 12;
-                                                        stroke: addsub-touch.has-hover ? Theme.accent-ink : Theme.text-muted;
-                                                        stroke-width: 1.5px;
-                                                        commands: "M 6 2 L 6 10 M 2 6 L 10 6";
+                                                        viewbox-width: 16;
+                                                        viewbox-height: 16;
+                                                        fill: addsub-touch.has-hover ? Theme.accent-ink : Theme.text-muted;
+                                                        commands: "M 6.8 1.8 L 9.2 1.8 L 9.2 6.8 L 14.2 6.8 L 14.2 9.2 L 9.2 9.2 L 9.2 14.2 L 6.8 14.2 L 6.8 9.2 L 1.8 9.2 L 1.8 6.8 L 6.8 6.8 Z";
                                                     }
                                                 }
                                             }
@@ -1739,12 +1764,10 @@ export component AppWindow inherits Window {
                                                         y: 10px;
                                                         width: 12px;
                                                         height: 12px;
-                                                        viewbox-width: 14;
-                                                        viewbox-height: 14;
-                                                        stroke: del-touch.has-hover ? Theme.prio-urgent : Theme.text-muted;
-                                                        stroke-width: 1.3px;
-                                                        fill: transparent;
-                                                        commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                                        viewbox-width: 16;
+                                                        viewbox-height: 16;
+                                                        fill: del-touch.has-hover ? Theme.prio-urgent : Theme.text-muted;
+                                                        commands: "M 2 2.5 L 5.5 2.5 L 5.5 1.2 L 10.5 1.2 L 10.5 2.5 L 14 2.5 L 14 4.2 L 2 4.2 Z M 3.2 5.6 L 12.8 5.6 L 12.6 7.2 L 3.4 7.2 Z M 3.8 12.8 L 12.2 12.8 L 12.0 14.6 L 4.0 14.6 Z M 3.4 7.1 L 5.6 7.1 L 5.8 12.9 L 3.8 12.9 Z M 7.2 7.1 L 8.8 7.1 L 8.8 12.9 L 7.2 12.9 Z M 10.4 7.1 L 12.6 7.1 L 12.2 12.9 L 10.2 12.9 Z";
                                                     }
                                                 }
                                             }
@@ -1778,10 +1801,8 @@ export component AppWindow inherits Window {
                                         y: 6px;
                                         viewbox-width: 10;
                                         viewbox-height: 6;
-                                        stroke: fold-touch.has-hover ? Theme.accent-ink : Theme.text-muted;
-                                        stroke-width: 1.5px;
-                                        fill: transparent;
-                                        commands: root.show-completed ? "M 1.5 4.8 L 5 1.2 L 8.5 4.8" : "M 1.5 1.2 L 5 4.8 L 8.5 1.2";
+                                        fill: fold-touch.has-hover ? Theme.accent-ink : Theme.text-muted;
+                                        commands: root.show-completed ? "M 1.5 5.2 L 8.5 5.2 L 5 0.8 Z" : "M 1.5 0.8 L 8.5 0.8 L 5 5.2 Z";
                                     }
 
                                     Rectangle {
@@ -1921,12 +1942,10 @@ export component AppWindow inherits Window {
                                                             y: 2px;
                                                             width: 10px;
                                                             height: 10px;
-                                                            viewbox-width: 12;
-                                                            viewbox-height: 12;
-                                                            stroke: unchk.has-hover ? Theme.cyan : Theme.text-muted;
-                                                            stroke-width: 1.4px;
-                                                            fill: transparent;
-                                                            commands: "M 4.5 2.5 L 1.8 5 L 4.5 7.5 M 2.2 5 L 7.5 5 A 2.5 2.5 0 0 1 7.5 10 L 5.5 10";
+                                                            viewbox-width: 16;
+                                                            viewbox-height: 16;
+                                                            fill: unchk.has-hover ? Theme.cyan : Theme.text-muted;
+                                                            commands: "M 6.2 2 L 1.5 6.2 L 6.2 10.4 L 6.2 7.4 L 10.5 7.4 L 10.5 11.2 L 5.5 11.2 L 5.5 13.4 L 12.8 13.4 L 12.8 5.2 L 6.2 5.2 Z";
                                                         }
                                                     }
                                                 }
@@ -1984,12 +2003,10 @@ export component AppWindow inherits Window {
                                                         y: 10px;
                                                         width: 12px;
                                                         height: 12px;
-                                                        viewbox-width: 14;
-                                                        viewbox-height: 14;
-                                                        stroke: del-done.has-hover ? Theme.prio-urgent : Theme.text-muted;
-                                                        stroke-width: 1.3px;
-                                                        fill: transparent;
-                                                        commands: "M 2 3.5 L 12 3.5 M 5 3.5 L 5 2 L 9 2 L 9 3.5 M 3.5 3.5 L 4.2 12 L 9.8 12 L 10.5 3.5 M 5.8 6 L 5.8 9.8 M 8.2 6 L 8.2 9.8";
+                                                        viewbox-width: 16;
+                                                        viewbox-height: 16;
+                                                        fill: del-done.has-hover ? Theme.prio-urgent : Theme.text-muted;
+                                                        commands: "M 2 2.5 L 5.5 2.5 L 5.5 1.2 L 10.5 1.2 L 10.5 2.5 L 14 2.5 L 14 4.2 L 2 4.2 Z M 3.2 5.6 L 12.8 5.6 L 12.6 7.2 L 3.4 7.2 Z M 3.8 12.8 L 12.2 12.8 L 12.0 14.6 L 4.0 14.6 Z M 3.4 7.1 L 5.6 7.1 L 5.8 12.9 L 3.8 12.9 Z M 7.2 7.1 L 8.8 7.1 L 8.8 12.9 L 7.2 12.9 Z M 10.4 7.1 L 12.6 7.1 L 12.2 12.9 L 10.2 12.9 Z";
                                                     }
                                                 }
                                             }
@@ -2788,8 +2805,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Outer 4-corner Viewfinder Brackets drawn strictly ON TOP of the 1px border (unclipped, symmetric 2px)
-            ViewfinderCorners {
+            // Optional outer 4-corner Viewfinder Brackets (toggled in Settings, default OFF)
+            if Theme.show-decor: ViewfinderCorners {
                 width: 100%;
                 height: 100%;
                 corner-color: Theme.accent-border;

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 120" width="280" height="120">
+  <!-- Outer subtle industrial viewfinder brackets (dark mode hero) -->
+  <path d="M8,22 V8 H22 M258,8 H272 V22 M272,98 V112 H258 M22,112 H8 V98" fill="none" stroke="#E6E71D" stroke-width="2"/>
+
+  <!-- Left: L2-C CHECK MATRIX Emblem (72x72) -->
+  <g transform="translate(26, 24) scale(1.125)">
+    <polygon points="4,4 60,4 60,50 50,60 4,60" fill="#16171A" stroke="#3E424B" stroke-width="2"/>
+    <rect x="10" y="12" width="10" height="10" fill="#E6E71D"/>
+    <rect x="24" y="13.5" width="30" height="7" fill="#F0F2F5"/>
+    <rect x="10" y="27" width="10" height="10" fill="#F0F2F5" fill-opacity="0.22"/>
+    <rect x="24" y="28.5" width="22" height="7" fill="#F0F2F5" fill-opacity="0.78"/>
+    <rect x="10" y="42" width="10" height="10" fill="#F0F2F5" fill-opacity="0.22"/>
+    <polygon points="24,43.5 50,43.5 50,47 46.5,50.5 24,50.5" fill="#F0F2F5" fill-opacity="0.52"/>
+  </g>
+
+  <!-- Right: Pure Geometric Industrial Wordmark "TODORU" (font-independent crisp paths) -->
+  <g transform="translate(114, 41)" fill="#ECEEF2">
+    <!-- T -->
+    <path d="M0,0 H19 V4.5 H12 V26 H7 V4.5 H0 Z"/>
+    <!-- O -->
+    <path fill-rule="evenodd" d="M23,0 H42 V22 L38,26 H23 Z M28,4.5 V21.5 H37 V4.5 Z"/>
+    <!-- D -->
+    <path fill-rule="evenodd" d="M46,0 H62 L66,4 V22 L62,26 H46 Z M51,4.5 V21.5 H60 L61,20.5 V5.5 L60,4.5 Z"/>
+    <!-- O -->
+    <path fill-rule="evenodd" d="M70,0 H89 V22 L85,26 H70 Z M75,4.5 V21.5 H84 V4.5 Z"/>
+    <!-- R -->
+    <path fill-rule="evenodd" d="M93,0 H110 L113,3 V12.5 L110,15.5 H106 L113,26 H107.2 L100.8,15.5 H98 V26 H93 Z M98,4.5 V11.2 H107.8 V4.5 Z"/>
+    <!-- U -->
+    <path d="M117,0 H122 V21.5 H131 V0 H136 V26 H117 Z"/>
+  </g>
+
+  <!-- Accent underline bar + minimal Swiss geometric ticks -->
+  <rect x="114" y="77" width="44" height="3" fill="#E6E71D"/>
+  <rect x="163" y="77.5" width="87" height="1.5" fill="#484D56"/>
+  <rect x="114" y="86" width="6" height="4" fill="#14FFB8"/>
+  <rect x="124" y="87" width="28" height="2" fill="#686E78"/>
+  <rect x="156" y="87" width="16" height="2" fill="#484D56"/>
+</svg>

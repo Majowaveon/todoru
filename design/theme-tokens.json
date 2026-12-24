@@ -3,7 +3,8 @@
   "defaults": {
     "mode": "dark",
     "accent": "yellow",
-    "opacity_pct": 100
+    "opacity_pct": 100,
+    "show_decor": false
   },
   "geometry": {
     "radius_none": 0,

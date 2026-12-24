@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <!-- L2-C // CHECK MATRIX (45° chamfered dark monolith + Endfield yellow accent + 30/22/26 Swiss bars) -->
+  <polygon points="4,4 60,4 60,50 50,60 4,60" fill="#16171A" stroke="#32353B" stroke-width="2"/>
+  <!-- Row 1: Endfield Yellow solid block + full-reach white bar (w=30) -->
+  <rect x="10" y="12" width="10" height="10" fill="#E6E71D"/>
+  <rect x="24" y="13.5" width="30" height="7" fill="#F0F2F5"/>
+  <!-- Row 2: Muted block + medium bar (w=22) -->
+  <rect x="10" y="27" width="10" height="10" fill="#F0F2F5" fill-opacity="0.22"/>
+  <rect x="24" y="28.5" width="22" height="7" fill="#F0F2F5" fill-opacity="0.78"/>
+  <!-- Row 3: Muted block + long chamfered bar (w=26) -->
+  <rect x="10" y="42" width="10" height="10" fill="#F0F2F5" fill-opacity="0.22"/>
+  <polygon points="24,43.5 50,43.5 50,47 46.5,50.5 24,50.5" fill="#F0F2F5" fill-opacity="0.52"/>
+</svg>
