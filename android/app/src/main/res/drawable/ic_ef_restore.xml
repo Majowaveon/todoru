@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Exact desktop angular restore/undo arrow inside deleted item -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="14dp"
+    android:height="14dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.2,2 L1.5,6.2 L6.2,10.4 L6.2,7.4 L10.5,7.4 L10.5,11.2 L5.5,11.2 L5.5,13.4 L12.8,13.4 L12.8,5.2 L6.2,5.2 Z" />
+</vector>

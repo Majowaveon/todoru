@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Endfield-A sharp upward submit/update arrow -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8,2 L13.2,7.2 L11.8,8.6 L9,5.8 L9,13.5 L7,13.5 L7,5.8 L4.2,8.6 L2.8,7.2 Z" />
+</vector>

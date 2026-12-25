@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Exact desktop pinned 45-degree tilted solid thumbtack -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="14dp"
-    android:height="14dp"
+    android:width="16dp"
+    android:height="16dp"
     android:viewportWidth="16"
     android:viewportHeight="16">
     <path
-        android:fillColor="#CCE6E8EC"
-        android:pathData="M5,2 L11,2 L10,6 L13,9 L9,9 L8,15 L7,9 L3,9 L6,6 Z" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.8,1.2 L14.8,6.2 L13.3,7.7 L8.3,2.7 Z M7.5,3.8 L12.2,8.5 L10.5,12.5 L7.6,9.6 L3.2,14.0 L2.0,12.8 L6.4,8.4 L3.5,5.5 Z" />
 </vector>

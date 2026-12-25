@@ -202,6 +202,44 @@ class TodoruStore(context: Context) : SQLiteOpenHelper(context, "todoru.db", nul
         prefs.edit().putFloat("overlay_y_ratio", ratio.coerceIn(0.06f, 0.85f)).apply()
     }
 
+    fun isDarkTheme(): Boolean = prefs.getBoolean("theme_is_dark", TodoruThemeTokens.DEFAULT_IS_DARK)
+
+    fun setDarkTheme(isDark: Boolean) {
+        prefs.edit().putBoolean("theme_is_dark", isDark).apply()
+    }
+
+    fun accentId(): Int = prefs.getInt("theme_accent_id", TodoruThemeTokens.DEFAULT_ACCENT_ID)
+        .coerceIn(0, TodoruThemeTokens.ACCENTS.lastIndex)
+
+    fun setAccentId(id: Int) {
+        prefs.edit().putInt("theme_accent_id", id.coerceIn(0, TodoruThemeTokens.ACCENTS.lastIndex)).apply()
+    }
+
+    fun overlayOpacityPct(): Int {
+        val raw = prefs.getInt("overlay_opacity_pct", TodoruThemeTokens.DEFAULT_OPACITY_PCT)
+        return ((raw + 5) / 10 * 10).coerceIn(0, 100)
+    }
+
+    fun setOverlayOpacityPct(pct: Int) {
+        val snapped = ((pct + 5) / 10 * 10).coerceIn(0, 100)
+        prefs.edit().putInt("overlay_opacity_pct", snapped).apply()
+    }
+
+    fun showDecor(): Boolean = prefs.getBoolean("theme_show_decor", TodoruThemeTokens.DEFAULT_SHOW_DECOR)
+
+    fun setShowDecor(show: Boolean) {
+        prefs.edit().putBoolean("theme_show_decor", show).apply()
+    }
+
+    fun resolveTheme(applyOverlayOpacity: Boolean = false): TodoruThemeTokens.ResolvedTheme {
+        return TodoruThemeTokens.resolve(
+            isDark = isDarkTheme(),
+            accentId = accentId(),
+            opacityPct = if (applyOverlayOpacity) overlayOpacityPct() else 100,
+            showDecor = showDecor()
+        )
+    }
+
     fun isAutoUpdateEnabled(): Boolean = prefs.getBoolean("auto_update", true)
 
     fun setAutoUpdateEnabled(enabled: Boolean) {

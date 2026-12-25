@@ -1,370 +1,630 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/main_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF101216"
+    android:background="@color/bg_screen"
     android:fitsSystemWindows="true">
 
-<LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="14dp">
-
-    <!-- Zero-chrome top strip: refresh + gear icon -->
-    <LinearLayout
+    <!-- Optional technical dot-matrix + 4-corner accent viewfinder (default OFF) -->
+    <view
+        class="io.todoru.app.EndfieldUi$DecorLayerView"
+        android:id="@+id/main_decor_layer"
         android:layout_width="match_parent"
-        android:layout_height="34dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/btn_main_update"
-            android:layout_width="36dp"
-            android:layout_height="34dp"
-            android:gravity="center"
-            android:text="↑"
-            android:textColor="#FF3FB950"
-            android:textSize="17sp"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/btn_main_refresh"
-            android:layout_width="36dp"
-            android:layout_height="34dp"
-            android:gravity="center"
-            android:text="⟳"
-            android:textColor="#88E6E8EC"
-            android:textSize="18sp" />
-
-        <TextView
-            android:id="@+id/btn_main_settings"
-            android:layout_width="36dp"
-            android:layout_height="34dp"
-            android:gravity="center"
-            android:text="⚙"
-            android:textColor="#88E6E8EC"
-            android:textSize="17sp" />
-    </LinearLayout>
-
-    <!-- Collapsible Settings Panel -->
-    <ScrollView
-        android:id="@+id/panel_settings"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_widget_card"
-        android:padding="12dp"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <!-- Sync status banner -->
-            <LinearLayout
-                android:id="@+id/banner_sync_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="#1AF25F5C"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:padding="8dp">
-
-                <View
-                    android:id="@+id/dot_sync_status"
-                    android:layout_width="7dp"
-                    android:layout_height="7dp"
-                    android:layout_marginEnd="8dp"
-                    android:background="@drawable/ic_offline_dot" />
-
-                <TextView
-                    android:id="@+id/txt_sync_status"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="未同步"
-                    android:textColor="#FFE6E8EC"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="导入 Token (todoru://...#token)"
-                android:textColor="#FF9AA3B2"
-                android:textSize="12sp" />
-
-            <EditText
-                android:id="@+id/input_uri"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:background="#14FFFFFF"
-                android:hint="todoru://https://host#token"
-                android:inputType="textUri"
-                android:padding="9dp"
-                android:singleLine="true"
-                android:textColor="#FFE6E8EC"
-                android:textColorHint="#44E6E8EC"
-                android:textSize="12sp" />
-
-            <CheckBox
-                android:id="@+id/chk_clear_on_import"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:checked="true"
-                android:text="导入时清空当前待办"
-                android:textColor="#FFA8B1C0"
-                android:textSize="12sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="36dp"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/btn_copy_uri"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:background="#18FFFFFF"
-                    android:gravity="center"
-                    android:text="导出 Token"
-                    android:textColor="#FFE6E8EC"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/btn_save_settings"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:background="#443FB950"
-                    android:gravity="center"
-                    android:text="导入并连接"
-                    android:textColor="#FFE6E8EC"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Floating Edge Overlay Toggle -->
-            <TextView
-                android:id="@+id/btn_toggle_overlay"
-                android:layout_width="match_parent"
-                android:layout_height="36dp"
-                android:layout_marginTop="10dp"
-                android:background="#18FFFFFF"
-                android:gravity="center"
-                android:text="侧边悬浮：关"
-                android:textColor="#FFE6E8EC"
-                android:textSize="12sp" />
-
-            <CheckBox
-                android:id="@+id/chk_auto_update"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:checked="true"
-                android:text="静默自动更新（下载后点击安装）"
-                android:textColor="#FFA8B1C0"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="更新代理（失败自动直连）"
-                android:textColor="#FF9AA3B2"
-                android:textSize="11sp" />
-
-            <EditText
-                android:id="@+id/input_update_proxy"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:background="#14FFFFFF"
-                android:hint="127.0.0.1:7890"
-                android:inputType="textUri"
-                android:padding="8dp"
-                android:singleLine="true"
-                android:textColor="#FFE6E8EC"
-                android:textColorHint="#44E6E8EC"
-                android:textSize="12sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/txt_version"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textColor="#55E6E8EC"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/btn_update_action"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="#18FFFFFF"
-                    android:paddingLeft="10dp"
-                    android:paddingTop="5dp"
-                    android:paddingRight="10dp"
-                    android:paddingBottom="5dp"
-                    android:text="检查更新"
-                    android:textColor="#FF9AA3B2"
-                    android:textSize="11sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </ScrollView>
-
-    <!-- Page tab strip (below top bar) -->
-    <LinearLayout
-        android:id="@+id/main_tab_bar"
-        android:layout_width="match_parent"
-        android:layout_height="34dp"
-        android:layout_marginTop="2dp"
-        android:layout_marginBottom="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <HorizontalScrollView
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/main_tabs_container"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <TextView
-            android:id="@+id/btn_main_add_page"
-            android:layout_width="30dp"
-            android:layout_height="26dp"
-            android:layout_marginStart="6dp"
-            android:background="#12FFFFFF"
-            android:gravity="center"
-            android:text="+"
-            android:textColor="#CCA8B1C0"
-            android:textSize="16sp" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginBottom="4dp"
-        android:background="#14FFFFFF" />
-
-    <!-- Scrollable list wrapped in FrameLayout for drag insertion indicator -->
-    <FrameLayout
-        android:id="@+id/main_list_frame"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <ListView
-            android:id="@+id/main_list"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:divider="@android:color/transparent"
-            android:dividerHeight="2dp"
-            android:scrollbars="none" />
-    </FrameLayout>
-
-    <!-- Downward chevron completed toggle ABOVE input box -->
-    <TextView
-        android:id="@+id/btn_toggle_completed"
-        android:layout_width="match_parent"
-        android:layout_height="24dp"
-        android:gravity="center"
-        android:text="▾"
-        android:textColor="#66E6E8EC"
-        android:textSize="14sp"
+        android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- Hairline -->
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginBottom="4dp"
-        android:background="#18FFFFFF" />
-
-    <!-- Frameless multi-line bottom quick-add bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="42dp"
-        android:gravity="bottom"
-        android:orientation="horizontal"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="10dp"
+        <!-- Minimal Endfield top utility bar -->
+        <LinearLayout
+            android:id="@+id/main_top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
             android:gravity="center_vertical"
-            android:text="+"
-            android:textColor="#55E6E8EC"
-            android:textSize="18sp" />
+            android:orientation="horizontal"
+            android:paddingLeft="14dp"
+            android:paddingRight="8dp">
 
-        <EditText
-            android:id="@+id/main_input"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:minHeight="34dp"
+            <View
+                android:id="@+id/main_top_rail"
+                android:layout_width="32dp"
+                android:layout_height="2dp"
+                android:background="#FF4E535D" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageView
+                android:id="@+id/btn_main_update"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_arrow_up"
+                android:contentDescription=""
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/btn_main_refresh"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_refresh"
+                android:contentDescription="" />
+
+            <ImageView
+                android:id="@+id/btn_main_settings"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_fader_settings"
+                android:contentDescription="" />
+        </LinearLayout>
+
+        <!-- Endfield Settings Panel (full clean body when open, matching desktop) -->
+        <ScrollView
+            android:id="@+id/panel_settings"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
             android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:gravity="top|start"
-            android:imeOptions="actionDone"
-            android:inputType="textCapSentences|textMultiLine"
-            android:lineSpacingExtra="2dp"
-            android:maxLines="5"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
-            android:scrollbars="vertical"
-            android:textColor="#FFE6E8EC"
-            android:textCursorDrawable="@null"
-            android:textSize="15sp" />
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-        <TextView
-            android:id="@+id/btn_main_submit"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:layout_marginStart="6dp"
-            android:layout_marginBottom="1dp"
-            android:gravity="center"
-            android:text="↑"
-            android:textColor="#FFFFFFFF"
-            android:textSize="16sp"
-            android:visibility="gone" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingLeft="14dp"
+                android:paddingTop="4dp"
+                android:paddingRight="14dp"
+                android:paddingBottom="18dp">
+
+                <!-- Sync status banner: surface_1 + 2dp left signal bar + retry button -->
+                <LinearLayout
+                    android:id="@+id/banner_sync_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/bar_sync_signal"
+                        android:layout_width="3dp"
+                        android:layout_height="match_parent"
+                        android:background="#FFF25F5C" />
+
+                    <TextView
+                        android:id="@+id/txt_sync_status"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:singleLine="true"
+                        android:text="未同步"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/btn_settings_retry"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:layout_marginEnd="6dp"
+                        android:gravity="center"
+                        android:minWidth="48dp"
+                        android:paddingLeft="10dp"
+                        android:paddingRight="10dp"
+                        android:text="重试"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <!-- Theme switcher row: Dark/Light + Yellow/Magenta chamfer swatches -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btn_mode_dark"
+                        android:layout_width="44dp"
+                        android:layout_height="28dp"
+                        android:gravity="center"
+                        android:text="暗"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/btn_mode_light"
+                        android:layout_width="44dp"
+                        android:layout_height="28dp"
+                        android:layout_marginStart="6dp"
+                        android:gravity="center"
+                        android:text="亮"
+                        android:textSize="12sp" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$ChamferSwatchView"
+                        android:id="@+id/swatch_yellow"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$ChamferSwatchView"
+                        android:id="@+id/swatch_magenta"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_marginStart="10dp" />
+                </LinearLayout>
+
+                <!-- Floating overlay opacity control (0.0 ~ 1.0 in 0.1 steps) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_opacity_label"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:text="悬浮窗不透明度"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/btn_op_minus"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:gravity="center"
+                        android:text="-"
+                        android:textSize="13sp" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$SteppedOpacityBarView"
+                        android:id="@+id/bar_overlay_opacity"
+                        android:layout_width="0dp"
+                        android:layout_height="26dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/btn_op_plus"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:gravity="center"
+                        android:text="+"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/txt_opacity_val"
+                        android:layout_width="32dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="1.0"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Toggle: dot-matrix background & outer 4-corner viewfinder brackets -->
+                <LinearLayout
+                    android:id="@+id/row_toggle_decor"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_decor_label"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="点阵与取景框"
+                        android:textSize="12.5sp" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$MechToggleView"
+                        android:id="@+id/toggle_decor"
+                        android:layout_width="38dp"
+                        android:layout_height="20dp" />
+                </LinearLayout>
+
+                <!-- Toggle: Floating Edge Overlay -->
+                <LinearLayout
+                    android:id="@+id/row_toggle_overlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_overlay_label"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="侧边悬浮窗"
+                        android:textSize="12.5sp" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$MechToggleView"
+                        android:id="@+id/toggle_overlay"
+                        android:layout_width="38dp"
+                        android:layout_height="20dp" />
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/div_settings_1"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="12dp" />
+
+                <!-- Token URI input + clear checkbox + Export / Import -->
+                <TextView
+                    android:id="@+id/txt_token_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="同步地址 (todoru://...#token)"
+                    android:textSize="11.5sp" />
+
+                <EditText
+                    android:id="@+id/input_uri"
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:hint="todoru://https://host#token"
+                    android:inputType="textUri"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp"
+                    android:singleLine="true"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/row_clear_on_import"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:id="@+id/img_clear_chk"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginEnd="8dp"
+                        android:contentDescription="" />
+
+                    <TextView
+                        android:id="@+id/txt_clear_label"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="导入时清空当前待办"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btn_copy_uri"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="导出 Token"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/btn_save_settings"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="导入并连接"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/div_settings_2"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="10dp" />
+
+                <!-- Auto-update toggle + Proxy -->
+                <LinearLayout
+                    android:id="@+id/row_toggle_autoupdate"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_autoupdate_label"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="静默自动更新"
+                        android:textSize="12.5sp" />
+
+                    <view
+                        class="io.todoru.app.EndfieldUi$MechToggleView"
+                        android:id="@+id/toggle_auto_update"
+                        android:layout_width="38dp"
+                        android:layout_height="20dp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_proxy_label"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="10dp"
+                        android:text="代理"
+                        android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/input_update_proxy"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_weight="1"
+                        android:hint="127.0.0.1:7890"
+                        android:inputType="textUri"
+                        android:paddingLeft="9dp"
+                        android:paddingRight="9dp"
+                        android:singleLine="true"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <View
+                    android:id="@+id/div_settings_3"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="14dp"
+                    android:layout_marginBottom="10dp" />
+
+                <!-- Footer: version + update action -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txt_version"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="monospace"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btn_update_action"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:gravity="center"
+                        android:minWidth="74dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:text="检查更新"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Main Workspace Content (hidden while Settings is open) -->
+        <LinearLayout
+            android:id="@+id/main_content_group"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <!-- Pure Swiss underline page tab strip -->
+            <LinearLayout
+                android:id="@+id/main_tab_bar"
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="10dp"
+                android:paddingRight="8dp">
+
+                <HorizontalScrollView
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/main_tabs_container"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <ImageView
+                    android:id="@+id/btn_main_add_page"
+                    android:layout_width="32dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ef_plus"
+                    android:contentDescription="" />
+            </LinearLayout>
+
+            <View
+                android:id="@+id/main_tab_divider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp" />
+
+            <!-- Scrollable list wrapped in FrameLayout for drag insertion indicator -->
+            <FrameLayout
+                android:id="@+id/main_list_frame"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:paddingLeft="6dp"
+                android:paddingTop="4dp"
+                android:paddingRight="6dp">
+
+                <ListView
+                    android:id="@+id/main_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@android:color/transparent"
+                    android:dividerHeight="1dp"
+                    android:listSelector="@android:color/transparent"
+                    android:scrollbars="none" />
+            </FrameLayout>
+
+            <!-- Minimal hairline + solid triangle fold toggle (zero text) -->
+            <LinearLayout
+                android:id="@+id/btn_toggle_completed"
+                android:layout_width="match_parent"
+                android:layout_height="26dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:visibility="gone">
+
+                <View
+                    android:id="@+id/fold_line_left"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <ImageView
+                    android:id="@+id/img_toggle_completed"
+                    android:layout_width="12dp"
+                    android:layout_height="8dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="10dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ef_chevron_down"
+                    android:contentDescription="" />
+
+                <View
+                    android:id="@+id/fold_line_right"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+            </LinearLayout>
+
+            <!-- Bottom Quick-Add Bar: accent-framed viewfinder box + ">_" prompt, zero placeholder -->
+            <LinearLayout
+                android:id="@+id/main_quick_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <View
+                    android:id="@+id/main_quick_divider"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp" />
+
+                <LinearLayout
+                    android:id="@+id/main_quick_frame"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_margin="8dp"
+                    android:gravity="top"
+                    android:minHeight="40dp"
+                    android:orientation="horizontal"
+                    android:paddingLeft="10dp"
+                    android:paddingTop="5dp"
+                    android:paddingRight="6dp"
+                    android:paddingBottom="5dp">
+
+                    <TextView
+                        android:id="@+id/txt_main_prompt"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="8dp"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text=">_"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/main_input"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@android:color/transparent"
+                        android:gravity="top|start"
+                        android:imeOptions="actionDone"
+                        android:inputType="textCapSentences|textMultiLine"
+                        android:lineSpacingExtra="2dp"
+                        android:maxLines="5"
+                        android:minHeight="30dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:scrollbars="vertical"
+                        android:textCursorDrawable="@null"
+                        android:textSize="14.5sp" />
+
+                    <ImageView
+                        android:id="@+id/btn_main_submit"
+                        android:layout_width="30dp"
+                        android:layout_height="30dp"
+                        android:layout_gravity="bottom"
+                        android:layout_marginStart="6dp"
+                        android:padding="7dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_ef_arrow_up"
+                        android:contentDescription=""
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 
-</LinearLayout>
+    <!-- Optional outer 4-corner accent viewfinder brackets drawn cleanly on top -->
+    <view
+        class="io.todoru.app.EndfieldUi$DecorLayerView"
+        android:id="@+id/main_corners_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
-<FrameLayout
-    android:id="@+id/main_popup_layer"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:visibility="gone" />
+    <FrameLayout
+        android:id="@+id/main_popup_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
 </FrameLayout>

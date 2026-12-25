@@ -1,33 +1,33 @@
 package io.todoru.app
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
-import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,7 +53,7 @@ class MainActivity : Activity() {
             val isDeleted: Boolean = false
         ) : ListRow()
 
-        data class DateHeader(val label: String) : ListRow()
+        data class DateHeader(val label: String, val isDeleted: Boolean = false) : ListRow()
     }
 
     private lateinit var store: TodoruStore
@@ -61,8 +61,15 @@ class MainActivity : Activity() {
     private lateinit var popupLayer: FrameLayout
     private lateinit var tabController: TodoruUiHelper.TabStripController
     private lateinit var dragController: TodoruUiHelper.TodoDragController
+    private lateinit var theme: TodoruThemeTokens.ResolvedTheme
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var showCompleted = false
+    private var settingsOpen = false
+    private var clearOnImport = true
+    private var uriError = false
+    private var savedFlash = false
+    private var copiedFlash = false
     private var expandedParentId: String? = null
     private var expandedDeletedParentId: String? = null
     private var activePageId: String = ""
@@ -73,49 +80,49 @@ class MainActivity : Activity() {
     private var readyApkFile: File? = null
     private var readyApkVersion: String? = null
     private var updateBusy = false
+    private var updateBtnLabel = "检查更新"
+    private var updateBtnHighlight = false
+    private var updateTopBadgeVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         store = TodoruStore(this)
+        theme = store.resolveTheme(applyOverlayOpacity = false)
         SyncWorker.ensurePeriodic(this)
 
         val listView = findViewById<ListView>(R.id.main_list)
         val listFrame = findViewById<FrameLayout>(R.id.main_list_frame)
         val tabsContainer = findViewById<LinearLayout>(R.id.main_tabs_container)
-        val addPageBtn = findViewById<TextView>(R.id.btn_main_add_page)
+        val addPageBtn = findViewById<ImageView>(R.id.btn_main_add_page)
         popupLayer = findViewById(R.id.main_popup_layer)
         val input = findViewById<EditText>(R.id.main_input)
-        val submitBtn = findViewById<TextView>(R.id.btn_main_submit)
-        val settingsPanel = findViewById<View>(R.id.panel_settings)
+        val submitBtn = findViewById<ImageView>(R.id.btn_main_submit)
         val uriInput = findViewById<EditText>(R.id.input_uri)
-        val clearOnImportChk = findViewById<CheckBox>(R.id.chk_clear_on_import)
-        val autoUpdateChk = findViewById<CheckBox>(R.id.chk_auto_update)
         val updateProxyInput = findViewById<EditText>(R.id.input_update_proxy)
         val updateActionBtn = findViewById<TextView>(R.id.btn_update_action)
-        val mainUpdateBtn = findViewById<TextView>(R.id.btn_main_update)
-        val toggleCompletedBtn = findViewById<TextView>(R.id.btn_toggle_completed)
+        val mainUpdateBtn = findViewById<ImageView>(R.id.btn_main_update)
+        val toggleCompletedBtn = findViewById<View>(R.id.btn_toggle_completed)
         val copyBtn = findViewById<TextView>(R.id.btn_copy_uri)
         val saveBtn = findViewById<TextView>(R.id.btn_save_settings)
-        val overlayBtn = findViewById<TextView>(R.id.btn_toggle_overlay)
 
         pkgVer = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "dev"
         } catch (_: Exception) {
             "dev"
         }
-        findViewById<TextView>(R.id.txt_version).text = "todoru $pkgVer"
+        findViewById<TextView>(R.id.txt_version).text = "版本号：$pkgVer"
 
         adapter = TodoAdapter()
         listView.adapter = adapter
 
         activePageId = store.activePageId()
-        addPageBtn.background = TodoruUiHelper.roundedBg("#12FFFFFF", dp(6), "#22FFFFFF", dp(1).toInt())
         addPageBtn.setOnClickListener {
             TodoruUiHelper.showTextInputOverlay(
                 ctx = this,
                 popupLayer = popupLayer,
+                theme = theme,
                 titleText = "新建分页",
                 hintText = "例如：工作",
                 confirmLabel = "创建"
@@ -135,6 +142,7 @@ class MainActivity : Activity() {
         tabController = TodoruUiHelper.TabStripController(
             ctx = this,
             tabContainer = tabsContainer,
+            getTheme = { theme },
             onSelectPage = { pid ->
                 if (activePageId != pid) {
                     activePageId = pid
@@ -149,11 +157,13 @@ class MainActivity : Activity() {
                 TodoruUiHelper.showTabMenuOverlay(
                     ctx = this,
                     popupLayer = popupLayer,
+                    theme = theme,
                     page = page,
                     onRename = {
                         TodoruUiHelper.showTextInputOverlay(
                             ctx = this,
                             popupLayer = popupLayer,
+                            theme = theme,
                             titleText = "重命名分页",
                             hintText = "输入新名称",
                             initialText = page.name,
@@ -170,6 +180,7 @@ class MainActivity : Activity() {
                         TodoruUiHelper.showDeletePageConfirmOverlay(
                             ctx = this,
                             popupLayer = popupLayer,
+                            theme = theme,
                             page = page,
                             todoCount = cnt
                         ) { deleteTodos ->
@@ -198,6 +209,7 @@ class MainActivity : Activity() {
             listView = listView,
             listFrame = listFrame,
             tabController = tabController,
+            getTheme = { theme },
             getRows = { adapter.currentDragRows() },
             getActivePageId = { activePageId },
             onMoveToPage = { todoId, targetPageId ->
@@ -220,14 +232,90 @@ class MainActivity : Activity() {
             uriInput.setText(cfg.uri())
         } ?: run {
             if (TodoruApi.defaultServerUrl(this).isEmpty()) {
-                settingsPanel.visibility = View.VISIBLE
+                settingsOpen = true
             }
         }
 
-        autoUpdateChk.isChecked = store.isAutoUpdateEnabled()
-        autoUpdateChk.setOnCheckedChangeListener { _, checked ->
-            store.setAutoUpdateEnabled(checked)
-            if (checked && pendingUpdateInfo != null && readyApkFile == null && !updateBusy) {
+        // Theme & Settings controls
+        findViewById<View>(R.id.btn_mode_dark).setOnClickListener {
+            if (!store.isDarkTheme()) {
+                store.setDarkTheme(true)
+                refreshThemeAndNotify()
+            }
+        }
+        findViewById<View>(R.id.btn_mode_light).setOnClickListener {
+            if (store.isDarkTheme()) {
+                store.setDarkTheme(false)
+                refreshThemeAndNotify()
+            }
+        }
+        findViewById<View>(R.id.swatch_yellow).setOnClickListener {
+            if (store.accentId() != 0) {
+                store.setAccentId(0)
+                refreshThemeAndNotify()
+            }
+        }
+        findViewById<View>(R.id.swatch_magenta).setOnClickListener {
+            if (store.accentId() != 1) {
+                store.setAccentId(1)
+                refreshThemeAndNotify()
+            }
+        }
+
+        val opacityBar = findViewById<EndfieldUi.SteppedOpacityBarView>(R.id.bar_overlay_opacity)
+        opacityBar.onStepChanged = { step ->
+            store.setOverlayOpacityPct(step)
+            updateOpacityControls()
+            FloatingEdgeService.notifyRefresh(this)
+        }
+        findViewById<View>(R.id.btn_op_minus).setOnClickListener {
+            store.setOverlayOpacityPct((store.overlayOpacityPct() - 10).coerceAtLeast(0))
+            updateOpacityControls()
+            FloatingEdgeService.notifyRefresh(this)
+        }
+        findViewById<View>(R.id.btn_op_plus).setOnClickListener {
+            store.setOverlayOpacityPct((store.overlayOpacityPct() + 10).coerceAtMost(100))
+            updateOpacityControls()
+            FloatingEdgeService.notifyRefresh(this)
+        }
+
+        findViewById<View>(R.id.row_toggle_decor).setOnClickListener {
+            store.setShowDecor(!store.showDecor())
+            refreshThemeAndNotify()
+        }
+
+        findViewById<View>(R.id.row_toggle_overlay).setOnClickListener {
+            if (store.isOverlayEnabled()) {
+                store.setOverlayEnabled(false)
+                FloatingEdgeService.stop(this)
+                updateOverlayToggle()
+            } else {
+                if (Settings.canDrawOverlays(this)) {
+                    store.setOverlayEnabled(true)
+                    FloatingEdgeService.start(this)
+                    updateOverlayToggle()
+                } else {
+                    store.setOverlayEnabled(true)
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            }
+        }
+
+        findViewById<View>(R.id.row_clear_on_import).setOnClickListener {
+            clearOnImport = !clearOnImport
+            updateClearOnImportCheckbox()
+        }
+
+        findViewById<View>(R.id.row_toggle_autoupdate).setOnClickListener {
+            val next = !store.isAutoUpdateEnabled()
+            store.setAutoUpdateEnabled(next)
+            updateAutoUpdateToggle()
+            if (next && pendingUpdateInfo != null && readyApkFile == null && !updateBusy) {
                 startUpdateCheck(manual = false, forceDownload = true)
             }
         }
@@ -258,13 +346,16 @@ class MainActivity : Activity() {
         }
 
         findViewById<View>(R.id.btn_main_settings).setOnClickListener {
-            settingsPanel.visibility =
-                if (settingsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            settingsOpen = !settingsOpen
+            applySettingsVisibility()
             updateSyncBanner()
-            updateOverlayButton()
+            updateOverlayToggle()
         }
 
         findViewById<View>(R.id.btn_main_refresh).setOnClickListener {
+            triggerSync(forceFull = true)
+        }
+        findViewById<View>(R.id.btn_settings_retry).setOnClickListener {
             triggerSync(forceFull = true)
         }
 
@@ -273,18 +364,23 @@ class MainActivity : Activity() {
             if (uri.isNotEmpty()) {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("todoru", uri))
-                copyBtn.text = "已复制 ✓"
-                copyBtn.postDelayed({ copyBtn.text = "导出 Token" }, 1500)
+                copiedFlash = true
+                styleSettingsActionButtons()
+                copyBtn.postDelayed({
+                    copiedFlash = false
+                    styleSettingsActionButtons()
+                }, 1500)
             }
         }
 
         saveBtn.setOnClickListener {
             val parsed = TodoruStore.parseConnectionUri(uriInput.text?.toString().orEmpty())
             if (parsed == null) {
-                uriInput.setBackgroundColor(Color.parseColor("#44F25F5C"))
+                uriError = true
+                styleUriInput()
                 return@setOnClickListener
             }
-            uriInput.setBackgroundColor(Color.parseColor("#14FFFFFF"))
+            uriError = false
             store.saveConfig(
                 ConnectionConfig(
                     serverUrl = parsed.first,
@@ -292,37 +388,21 @@ class MainActivity : Activity() {
                     caPem = ""
                 )
             )
-            if (clearOnImportChk.isChecked) {
+            if (clearOnImport) {
                 store.clearTodos()
             } else {
                 store.requeueLocalForMerge()
             }
-            saveBtn.text = "已保存 ✓"
-            saveBtn.postDelayed({ saveBtn.text = "导入并连接" }, 1200)
+            savedFlash = true
+            styleUriInput()
+            styleSettingsActionButtons()
+            saveBtn.postDelayed({
+                savedFlash = false
+                styleUriInput()
+                styleSettingsActionButtons()
+            }, 1300)
             render()
             triggerSync(forceFull = true)
-        }
-
-        overlayBtn.setOnClickListener {
-            if (store.isOverlayEnabled()) {
-                store.setOverlayEnabled(false)
-                FloatingEdgeService.stop(this)
-                updateOverlayButton()
-            } else {
-                if (Settings.canDrawOverlays(this)) {
-                    store.setOverlayEnabled(true)
-                    FloatingEdgeService.start(this)
-                    updateOverlayButton()
-                } else {
-                    store.setOverlayEnabled(true)
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
-                }
-            }
         }
 
         toggleCompletedBtn.setOnClickListener {
@@ -330,7 +410,6 @@ class MainActivity : Activity() {
             render()
         }
 
-        submitBtn.background = TodoruUiHelper.roundedBg("#443FB950", dp(16), "#663FB950", dp(1).toInt())
         val commitNewTodo = {
             val text = input.text?.toString()?.trim().orEmpty()
             if (text.isNotEmpty()) {
@@ -358,16 +437,19 @@ class MainActivity : Activity() {
             }
         }
 
+        applyTheme()
+        applySettingsVisibility()
         render()
         updateSyncBanner()
-        updateOverlayButton()
+        updateOverlayToggle()
+        updateAutoUpdateToggle()
+        updateOpacityControls()
         triggerSync(forceFull = true)
         startUpdateCheck(manual = false, forceDownload = false)
     }
 
     override fun onResume() {
         super.onResume()
-        // Auto-start overlay right after returning from Android overlay permission screen
         if (store.isOverlayEnabled()) {
             if (Settings.canDrawOverlays(this)) {
                 FloatingEdgeService.start(this)
@@ -375,13 +457,20 @@ class MainActivity : Activity() {
                 store.setOverlayEnabled(false)
             }
         }
-        updateOverlayButton()
+        theme = store.resolveTheme(applyOverlayOpacity = false)
+        applyTheme()
+        updateOverlayToggle()
         render()
     }
 
     override fun onBackPressed() {
         if (popupLayer.visibility == View.VISIBLE) {
             TodoruUiHelper.dismissPopup(popupLayer)
+            return
+        }
+        if (settingsOpen) {
+            settingsOpen = false
+            applySettingsVisibility()
             return
         }
         super.onBackPressed()
@@ -393,42 +482,276 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int): Float = v * resources.displayMetrics.density
+    private fun dpF(v: Float): Float = v * resources.displayMetrics.density
 
-    private fun updateOverlayButton() {
-        val btn = findViewById<TextView>(R.id.btn_toggle_overlay)
+    private fun refreshThemeAndNotify() {
+        theme = store.resolveTheme(applyOverlayOpacity = false)
+        applyTheme()
+        render()
+        FloatingEdgeService.notifyRefresh(this)
+    }
+
+    private fun applySettingsVisibility() {
+        findViewById<View>(R.id.panel_settings).visibility = if (settingsOpen) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.main_content_group).visibility = if (settingsOpen) View.GONE else View.VISIBLE
+        findViewById<ImageView>(R.id.btn_main_settings).setColorFilter(
+            if (settingsOpen) theme.accentInk else theme.textMuted,
+            PorterDuff.Mode.SRC_IN
+        )
+    }
+
+    private fun applySystemBars() {
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = theme.bg
+            window.navigationBarColor = theme.bg
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (theme.isDark) 0 else mask, mask)
+        } else {
+            @Suppress("DEPRECATION")
+            var flags = window.decorView.systemUiVisibility
+            @Suppress("DEPRECATION")
+            val lightFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            flags = if (theme.isDark) (flags and lightFlag.inv()) else (flags or lightFlag)
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = flags
+        }
+    }
+
+    private fun applyTheme() {
+        val t = theme
+        applySystemBars()
+
+        findViewById<View>(R.id.main_root).setBackgroundColor(t.bg)
+        findViewById<EndfieldUi.DecorLayerView>(R.id.main_decor_layer)
+            .applyTheme(t, includeDots = true, includeCorners = false)
+        findViewById<EndfieldUi.DecorLayerView>(R.id.main_corners_layer)
+            .applyTheme(t, includeDots = false, includeCorners = true)
+
+        // Top utility bar
+        findViewById<View>(R.id.main_top_rail).setBackgroundColor(t.borderStrong)
+        findViewById<ImageView>(R.id.btn_main_update).setColorFilter(t.cyan, PorterDuff.Mode.SRC_IN)
+        findViewById<ImageView>(R.id.btn_main_refresh).setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+        findViewById<ImageView>(R.id.btn_main_settings).setColorFilter(
+            if (settingsOpen) t.accentInk else t.textMuted,
+            PorterDuff.Mode.SRC_IN
+        )
+
+        // Tab bar & fold bar
+        findViewById<ImageView>(R.id.btn_main_add_page).setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+        findViewById<View>(R.id.main_tab_divider).setBackgroundColor(t.border)
+        findViewById<View>(R.id.fold_line_left).setBackgroundColor(t.border)
+        findViewById<View>(R.id.fold_line_right).setBackgroundColor(t.border)
+        findViewById<ImageView>(R.id.img_toggle_completed).setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+
+        // Bottom Quick-Add Bar (exact desktop viewfinder box + ">_" prompt)
+        findViewById<View>(R.id.main_quick_bar).setBackgroundColor(t.surface1)
+        findViewById<View>(R.id.main_quick_divider).setBackgroundColor(t.border)
+        findViewById<View>(R.id.main_quick_frame).background = EndfieldUi.ViewfinderFrameDrawable(
+            fillColor = t.inputBg,
+            borderColor = t.accentBorder,
+            borderWidthPx = dpF(1f),
+            cornerColor = t.accentBorder,
+            armPx = dpF(5f),
+            cornerThickPx = dpF(2f)
+        )
+        findViewById<TextView>(R.id.txt_main_prompt).setTextColor(t.accentInk)
+        findViewById<EditText>(R.id.main_input).setTextColor(t.text)
+        findViewById<ImageView>(R.id.btn_main_submit).apply {
+            background = EndfieldUi.FlatBoxDrawable(fillColor = t.accent)
+            setColorFilter(t.onAccent, PorterDuff.Mode.SRC_IN)
+        }
+
+        // Settings panel styling
+        val modeDark = findViewById<TextView>(R.id.btn_mode_dark)
+        val modeLight = findViewById<TextView>(R.id.btn_mode_light)
+        modeDark.apply {
+            background = EndfieldUi.FlatBoxDrawable(
+                fillColor = if (t.isDark) t.accent else Color.TRANSPARENT,
+                strokeColor = if (t.isDark) t.accentBorder else t.border,
+                strokeWidthPx = dpF(1f)
+            )
+            setTextColor(if (t.isDark) t.onAccent else t.textMuted)
+            setTypeface(null, if (t.isDark) Typeface.BOLD else Typeface.NORMAL)
+        }
+        modeLight.apply {
+            background = EndfieldUi.FlatBoxDrawable(
+                fillColor = if (!t.isDark) t.accent else Color.TRANSPARENT,
+                strokeColor = if (!t.isDark) t.accentBorder else t.border,
+                strokeWidthPx = dpF(1f)
+            )
+            setTextColor(if (!t.isDark) t.onAccent else t.textMuted)
+            setTypeface(null, if (!t.isDark) Typeface.BOLD else Typeface.NORMAL)
+        }
+
+        val yellowSwatch = findViewById<EndfieldUi.ChamferSwatchView>(R.id.swatch_yellow)
+        val magentaSwatch = findViewById<EndfieldUi.ChamferSwatchView>(R.id.swatch_magenta)
+        yellowSwatch.configure(TodoruThemeTokens.ACCENTS[0].fill, t.text, t.accentId == 0)
+        if (TodoruThemeTokens.ACCENTS.size > 1) {
+            magentaSwatch.configure(TodoruThemeTokens.ACCENTS[1].fill, t.text, t.accentId == 1)
+        }
+
+        findViewById<TextView>(R.id.txt_opacity_label).setTextColor(t.textMuted)
+        findViewById<TextView>(R.id.txt_opacity_val).setTextColor(t.text)
+        for (btnId in intArrayOf(R.id.btn_op_minus, R.id.btn_op_plus)) {
+            findViewById<TextView>(btnId).apply {
+                background = EndfieldUi.FlatBoxDrawable(Color.TRANSPARENT, t.borderStrong, dpF(1f))
+                setTextColor(t.text)
+            }
+        }
+        findViewById<EndfieldUi.SteppedOpacityBarView>(R.id.bar_overlay_opacity).applyTheme(t)
+
+        findViewById<TextView>(R.id.txt_decor_label).setTextColor(t.text)
+        findViewById<EndfieldUi.MechToggleView>(R.id.toggle_decor).apply {
+            isChecked = t.showDecor
+            applyTheme(t)
+        }
+
+        findViewById<TextView>(R.id.txt_overlay_label).setTextColor(t.text)
+        findViewById<EndfieldUi.MechToggleView>(R.id.toggle_overlay).applyTheme(t)
+
+        findViewById<View>(R.id.div_settings_1).setBackgroundColor(t.border)
+        findViewById<View>(R.id.div_settings_2).setBackgroundColor(t.border)
+        findViewById<View>(R.id.div_settings_3).setBackgroundColor(t.border)
+
+        findViewById<TextView>(R.id.txt_token_label).setTextColor(t.textMuted)
+        findViewById<TextView>(R.id.txt_clear_label).setTextColor(t.textMuted)
+        findViewById<TextView>(R.id.txt_autoupdate_label).setTextColor(t.text)
+        findViewById<EndfieldUi.MechToggleView>(R.id.toggle_auto_update).applyTheme(t)
+        findViewById<TextView>(R.id.txt_proxy_label).setTextColor(t.textMuted)
+        findViewById<EditText>(R.id.input_update_proxy).apply {
+            background = EndfieldUi.FlatBoxDrawable(t.inputBg, t.border, dpF(1f))
+            setTextColor(t.text)
+            setHintTextColor(t.textDim)
+        }
+        findViewById<TextView>(R.id.txt_version).setTextColor(t.textDim)
+
+        styleUriInput()
+        updateClearOnImportCheckbox()
+        styleSettingsActionButtons()
+        updateSyncBanner()
+        applyUpdateButtonStyle()
+        tabController.restyle()
+    }
+
+    private fun styleUriInput() {
+        val t = theme
+        val border = when {
+            uriError -> TodoruThemeTokens.PRIO_URGENT
+            savedFlash -> t.cyan
+            else -> t.border
+        }
+        findViewById<EditText>(R.id.input_uri).apply {
+            background = EndfieldUi.FlatBoxDrawable(t.inputBg, border, dpF(1f))
+            setTextColor(t.text)
+            setHintTextColor(t.textDim)
+        }
+    }
+
+    private fun updateClearOnImportCheckbox() {
+        val t = theme
+        findViewById<ImageView>(R.id.img_clear_chk).setImageDrawable(
+            EndfieldUi.ChamferCheckboxDrawable(
+                checked = clearOnImport,
+                strokeColor = if (clearOnImport) t.cyan else t.borderStrong,
+                fillColor = t.cyan,
+                checkColor = 0xFF141517.toInt(),
+                strokeWidthPx = dpF(1.3f)
+            )
+        )
+    }
+
+    private fun styleSettingsActionButtons() {
+        val t = theme
+        findViewById<TextView>(R.id.btn_copy_uri).apply {
+            text = if (copiedFlash) "已复制 ✓" else "导出 Token"
+            setTextColor(if (copiedFlash) t.cyan else t.text)
+            background = EndfieldUi.FlatBoxDrawable(
+                fillColor = if (copiedFlash) t.cyanSoft else Color.TRANSPARENT,
+                strokeColor = if (copiedFlash) t.cyanBorder else t.borderStrong,
+                strokeWidthPx = dpF(1f)
+            )
+        }
+        findViewById<TextView>(R.id.btn_save_settings).apply {
+            text = if (savedFlash) "已保存 ✓" else "导入并连接"
+            setTextColor(if (savedFlash) t.cyan else t.text)
+            background = EndfieldUi.ChamferBoxDrawable(
+                fillColor = if (savedFlash) t.cyanSoft else t.surface1,
+                strokeColor = if (savedFlash) t.cyanBorder else t.borderStrong,
+                strokeWidthPx = dpF(1f),
+                chamferPx = dpF(6f)
+            )
+        }
+    }
+
+    private fun updateOpacityControls() {
+        val pct = store.overlayOpacityPct()
+        findViewById<EndfieldUi.SteppedOpacityBarView>(R.id.bar_overlay_opacity).opacityPct = pct
+        findViewById<TextView>(R.id.txt_opacity_val).text = when {
+            pct >= 100 -> "1.0"
+            pct <= 0 -> "0.0"
+            else -> "0.${pct / 10}"
+        }
+    }
+
+    private fun updateOverlayToggle() {
         val on = store.isOverlayEnabled() && Settings.canDrawOverlays(this)
-        btn.text = if (on) "侧边悬浮：开" else "侧边悬浮：关"
-        btn.setBackgroundColor(Color.parseColor(if (on) "#333FB950" else "#18FFFFFF"))
+        findViewById<EndfieldUi.MechToggleView>(R.id.toggle_overlay).isChecked = on
+    }
+
+    private fun updateAutoUpdateToggle() {
+        findViewById<EndfieldUi.MechToggleView>(R.id.toggle_auto_update).isChecked = store.isAutoUpdateEnabled()
     }
 
     private fun updateSyncBanner() {
+        val t = theme
         val banner = findViewById<View>(R.id.banner_sync_status)
-        val dot = findViewById<View>(R.id.dot_sync_status)
+        val signalBar = findViewById<View>(R.id.bar_sync_signal)
         val txt = findViewById<TextView>(R.id.txt_sync_status)
+        val retryBtn = findViewById<TextView>(R.id.btn_settings_retry)
+
+        banner.setBackgroundColor(t.surface1)
+        txt.setTextColor(t.text)
+        retryBtn.background = EndfieldUi.FlatBoxDrawable(Color.TRANSPARENT, t.borderStrong, dpF(1f))
+        retryBtn.setTextColor(t.textMuted)
+
         if (store.isSynced()) {
-            banner.setBackgroundColor(Color.parseColor("#1A3FB950"))
-            dot.setBackgroundColor(Color.parseColor("#FF3FB950"))
+            signalBar.setBackgroundColor(t.cyan)
             txt.text = "已同步"
+            retryBtn.text = "刷新"
         } else {
-            banner.setBackgroundColor(Color.parseColor("#1AF25F5C"))
-            dot.setBackgroundColor(Color.parseColor("#FFF25F5C"))
+            signalBar.setBackgroundColor(TodoruThemeTokens.PRIO_URGENT)
             val reason = store.syncReason().ifBlank { "连接失败" }
             txt.text = "未同步 · $reason"
+            retryBtn.text = "重试"
         }
     }
 
     private fun setUpdateUi(label: String, highlight: Boolean, showTopBadge: Boolean) {
+        updateBtnLabel = label
+        updateBtnHighlight = highlight
+        updateTopBadgeVisible = showTopBadge
+        applyUpdateButtonStyle()
+    }
+
+    private fun applyUpdateButtonStyle() {
+        val t = theme
         val btn = findViewById<TextView>(R.id.btn_update_action)
-        val topBadge = findViewById<TextView>(R.id.btn_main_update)
-        btn.text = label
-        if (highlight) {
-            btn.setBackgroundColor(Color.parseColor("#443FB950"))
-            btn.setTextColor(Color.parseColor("#FFE6E8EC"))
+        val topBadge = findViewById<ImageView>(R.id.btn_main_update)
+        btn.text = updateBtnLabel
+        if (updateBtnHighlight) {
+            btn.background = EndfieldUi.ChamferBoxDrawable(t.accent, t.accentBorder, dpF(1f), dpF(5f))
+            btn.setTextColor(t.onAccent)
+            btn.setTypeface(null, Typeface.BOLD)
         } else {
-            btn.setBackgroundColor(Color.parseColor("#18FFFFFF"))
-            btn.setTextColor(Color.parseColor("#FF9AA3B2"))
+            btn.background = EndfieldUi.ChamferBoxDrawable(t.surface1, t.borderStrong, dpF(1f), dpF(5f))
+            btn.setTextColor(t.text)
+            btn.setTypeface(null, Typeface.NORMAL)
         }
-        topBadge.visibility = if (showTopBadge) View.VISIBLE else View.GONE
+        topBadge.visibility = if (updateTopBadgeVisible) View.VISIBLE else View.GONE
     }
 
     private fun startUpdateCheck(manual: Boolean, forceDownload: Boolean) {
@@ -498,63 +821,41 @@ class MainActivity : Activity() {
     }
 
     private fun showEditDialog(item: TodoItem) {
-        val edit = EditText(this).apply {
-            setText(item.title)
-            setSelection(item.title.length)
-            setTextColor(Color.parseColor("#FFE6E8EC"))
-            setHintTextColor(Color.parseColor("#55E6E8EC"))
-            setBackgroundColor(Color.parseColor("#18FFFFFF"))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            gravity = Gravity.TOP or Gravity.START
-            isVerticalScrollBarEnabled = true
-            minLines = 2
-            maxLines = 10
-            val pad = dp(12).toInt()
-            setPadding(pad, pad, pad, pad)
-        }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setView(edit)
-            .setPositiveButton("保存") { _, _ ->
-                val updated = edit.text?.toString()?.trim().orEmpty()
-                if (updated.isNotEmpty() && updated != item.title) {
-                    store.updateTitleLocal(item.id, updated)
-                    render()
-                    FloatingEdgeService.notifyRefresh(this)
-                    triggerSync()
-                }
+        TodoruUiHelper.showTextInputOverlay(
+            ctx = this,
+            popupLayer = popupLayer,
+            theme = theme,
+            titleText = "编辑待办",
+            hintText = "待办内容",
+            initialText = item.title,
+            multiline = true,
+            confirmLabel = "保存"
+        ) { updated ->
+            if (updated != item.title) {
+                store.updateTitleLocal(item.id, updated)
+                render()
+                FloatingEdgeService.notifyRefresh(this)
+                triggerSync()
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
     }
 
     private fun showAddSubDialog(parentId: String) {
-        val edit = EditText(this).apply {
-            hint = "添加子待办"
-            setTextColor(Color.parseColor("#FFE6E8EC"))
-            setHintTextColor(Color.parseColor("#55E6E8EC"))
-            setBackgroundColor(Color.parseColor("#18FFFFFF"))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            gravity = Gravity.TOP or Gravity.START
-            isVerticalScrollBarEnabled = true
-            minLines = 2
-            maxLines = 6
-            val pad = dp(12).toInt()
-            setPadding(pad, pad, pad, pad)
+        TodoruUiHelper.showTextInputOverlay(
+            ctx = this,
+            popupLayer = popupLayer,
+            theme = theme,
+            titleText = "添加子待办",
+            hintText = "输入子待办内容",
+            multiline = true,
+            confirmLabel = "添加"
+        ) { text ->
+            store.createLocal(text, parentId = parentId)
+            expandedParentId = parentId
+            render()
+            FloatingEdgeService.notifyRefresh(this)
+            triggerSync()
         }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setView(edit)
-            .setPositiveButton("添加") { _, _ ->
-                val text = edit.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    store.createLocal(text, parentId = parentId)
-                    expandedParentId = parentId
-                    render()
-                    FloatingEdgeService.notifyRefresh(this)
-                    triggerSync()
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
     }
 
     private fun showUnifiedRowMenu(row: ListRow.Todo) {
@@ -563,6 +864,7 @@ class MainActivity : Activity() {
         TodoruUiHelper.showUnifiedTodoMenu(
             ctx = this,
             popupLayer = popupLayer,
+            theme = theme,
             item = item,
             isSub = row.isSub,
             subTotal = row.subTotal,
@@ -612,6 +914,7 @@ class MainActivity : Activity() {
                     TodoruUiHelper.showDeleteTodoConfirmOverlay(
                         ctx = this,
                         popupLayer = popupLayer,
+                        theme = theme,
                         titleText = item.title,
                         subCount = subCnt,
                         onConfirm = doDelete
@@ -700,8 +1003,6 @@ class MainActivity : Activity() {
             expandedParentId = null
         }
 
-        // Collect soft-deleted history grouped by deletion date ("已删除 · MM-dd"),
-        // matching the exact expandable parent + indented sub-todo tree format of active items
         val validPageIds = pages.map { it.id }.toHashSet()
         val allDeleted = store.listDeleted()
         val deletedParentIds = allDeleted.filter { it.parentId == null }.map { it.id }.toHashSet()
@@ -741,7 +1042,7 @@ class MainActivity : Activity() {
             for (c in completed) {
                 val d = dateFmt.format(Date(c.completedAt ?: c.updatedAt))
                 if (d != lastDate) {
-                    rows.add(ListRow.DateHeader(d))
+                    rows.add(ListRow.DateHeader(d, isDeleted = false))
                     lastDate = d
                 }
                 val pLabel = c.parentId?.let { parentTitles[it] }
@@ -751,7 +1052,7 @@ class MainActivity : Activity() {
             for (d in deletedTopItems) {
                 val ds = dateFmt.format(Date(d.updatedAt))
                 if (ds != lastDelDate) {
-                    rows.add(ListRow.DateHeader("已删除 · $ds"))
+                    rows.add(ListRow.DateHeader("已删除 · $ds", isDeleted = true))
                     lastDelDate = ds
                 }
                 val pid = d.parentId
@@ -787,9 +1088,12 @@ class MainActivity : Activity() {
         }
         adapter.submit(rows)
 
-        val toggleBtn = findViewById<TextView>(R.id.btn_toggle_completed)
+        val toggleBtn = findViewById<View>(R.id.btn_toggle_completed)
         toggleBtn.visibility = if (completed.isNotEmpty() || deletedTopItems.isNotEmpty()) View.VISIBLE else View.GONE
-        toggleBtn.text = if (showCompleted) "▴" else "▾"
+        findViewById<ImageView>(R.id.img_toggle_completed).apply {
+            setImageResource(if (showCompleted) R.drawable.ic_ef_chevron_up else R.drawable.ic_ef_chevron_down)
+            setColorFilter(theme.textMuted, PorterDuff.Mode.SRC_IN)
+        }
     }
 
     private inner class TodoAdapter : BaseAdapter() {
@@ -823,15 +1127,30 @@ class MainActivity : Activity() {
         }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val t = theme
             when (val row = rows[position]) {
                 is ListRow.DateHeader -> {
-                    val tv = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
-                        textSize = 11f
-                        setTextColor(Color.parseColor("#55E6E8EC"))
-                        setPadding(12, 10, 12, 4)
+                    val container = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(8).toInt(), dp(8).toInt(), dp(6).toInt(), dp(3).toInt())
+                        addView(TextView(this@MainActivity).apply {
+                            tag = "label"
+                            textSize = 10.5f
+                            typeface = Typeface.MONOSPACE
+                        })
+                        addView(View(this@MainActivity).apply {
+                            tag = "rule"
+                        }, LinearLayout.LayoutParams(0, dp(1).toInt(), 1f).apply {
+                            marginStart = dp(8).toInt()
+                        })
                     }
+                    val tv = container.findViewWithTag<TextView>("label")
+                    val rule = container.findViewWithTag<View>("rule")
                     tv.text = row.label
-                    return tv
+                    tv.setTextColor(if (row.isDeleted) TodoruThemeTokens.PRIO_URGENT else t.textDim)
+                    rule.setBackgroundColor(t.borderSubtle)
+                    return container
                 }
 
                 is ListRow.Todo -> {
@@ -841,35 +1160,37 @@ class MainActivity : Activity() {
                     view.translationX = 0f
                     view.alpha = 1f
 
+                    val guide = view.findViewById<View>(R.id.widget_item_guide)
+                    val rowInner = view.findViewById<LinearLayout>(R.id.widget_item_row)
                     val leftPad = if (row.isSub) dp(22).toInt() else dp(2).toInt()
                     val vPad = dp(2).toInt()
-                    view.setPadding(leftPad, vPad, dp(4).toInt(), vPad)
+                    rowInner.setPadding(leftPad, vPad, dp(4).toInt(), vPad)
+                    guide.visibility = if (row.isSub) View.VISIBLE else View.GONE
+                    guide.setBackgroundColor(t.guideLine)
 
                     val item = row.item
                     val prio = view.findViewById<View>(R.id.widget_item_prio)
                     val check = view.findViewById<ImageView>(R.id.widget_item_check)
                     val title = view.findViewById<TextView>(R.id.widget_item_title)
                     val badge = view.findViewById<TextView>(R.id.widget_item_badge)
-                    val addSubBtn = view.findViewById<TextView>(R.id.widget_item_add_sub)
+                    val addSubBtn = view.findViewById<ImageView>(R.id.widget_item_add_sub)
                     val pinBtn = view.findViewById<ImageView>(R.id.widget_item_pin)
 
                     if (row.isDeleted) {
                         prio.setBackgroundColor(Color.TRANSPARENT)
-                        check.setImageResource(R.drawable.ic_checkbox_unchecked)
-                        check.alpha = 0.45f
+                        check.clearColorFilter()
+                        check.background = null
+                        check.setImageResource(R.drawable.ic_ef_restore)
+                        check.setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+                        check.alpha = 0.85f
                         title.text = if (row.parentLabel != null) "${row.parentLabel} / ${item.title}" else item.title
-                        title.setTextColor(Color.parseColor("#44E6E8EC"))
+                        title.setTextColor(t.textDeleted)
                         title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
 
                         val hasDeletedSubs = !row.isSub && row.subTotal > 0
                         badge.visibility = View.VISIBLE
-                        if (hasDeletedSubs) {
-                            badge.text = "${row.subDone}/${row.subTotal} · ↩"
-                            badge.setTextColor(Color.parseColor("#CC3FB950"))
-                        } else {
-                            badge.text = "↩ 恢复"
-                            badge.setTextColor(Color.parseColor("#CC3FB950"))
-                        }
+                        badge.text = if (hasDeletedSubs) "${row.subDone}/${row.subTotal}" else "恢复"
+                        badge.setTextColor(if (hasDeletedSubs) t.textDim else t.cyan)
                         addSubBtn.visibility = View.GONE
                         addSubBtn.setOnClickListener(null)
                         pinBtn.visibility = View.GONE
@@ -904,41 +1225,51 @@ class MainActivity : Activity() {
                     }
 
                     check.alpha = 1f
+                    check.clearColorFilter()
                     badge.setOnClickListener(null)
                     prio.setBackgroundColor(
                         when (item.priority) {
-                            2 -> Color.parseColor("#FFF25F5C")
-                            1 -> Color.parseColor("#FFF5A623")
+                            2 -> TodoruThemeTokens.PRIO_URGENT
+                            1 -> TodoruThemeTokens.PRIO_HIGH
                             else -> Color.TRANSPARENT
                         }
                     )
-                    check.setImageResource(
-                        if (item.done) R.drawable.ic_checkbox_checked else R.drawable.ic_checkbox_unchecked
+
+                    val allSubDone = !row.isSub && row.subTotal > 0 && row.subDone >= row.subTotal
+                    check.setImageDrawable(
+                        EndfieldUi.ChamferCheckboxDrawable(
+                            checked = item.done,
+                            strokeColor = when {
+                                item.done -> t.borderStrong
+                                allSubDone -> t.cyan
+                                else -> t.borderStrong
+                            },
+                            fillColor = if (item.done) t.borderStrong else Color.TRANSPARENT,
+                            checkColor = 0xFF141517.toInt(),
+                            strokeWidthPx = dpF(1.3f)
+                        )
                     )
+
                     title.text = if (row.parentLabel != null) "${row.parentLabel} / ${item.title}" else item.title
                     if (item.done) {
-                        title.setTextColor(Color.parseColor("#55E6E8EC"))
+                        title.setTextColor(t.textDone)
                         title.paintFlags = title.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
                     } else {
-                        title.setTextColor(Color.parseColor("#FFE6E8EC"))
+                        title.setTextColor(t.text)
                         title.paintFlags = title.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
                     }
 
                     if (!row.isSub && !item.done && row.subTotal > 0) {
                         badge.visibility = View.VISIBLE
                         badge.text = "${row.subDone}/${row.subTotal}"
-                        badge.setTextColor(
-                            Color.parseColor(
-                                if (row.subDone >= row.subTotal) "#CC3FB950" else "#889AA3B2"
-                            )
-                        )
+                        badge.setTextColor(if (allSubDone) t.cyan else t.textDim)
                     } else {
                         badge.visibility = View.GONE
                     }
 
-                    // Trailing '+' on active rows adds a sub-todo (never leaves an empty placeholder row)
                     if (!item.done) {
                         addSubBtn.visibility = View.VISIBLE
+                        addSubBtn.setColorFilter(t.textDim, PorterDuff.Mode.SRC_IN)
                         val targetParentId = if (row.isSub) (item.parentId ?: item.id) else item.id
                         addSubBtn.setOnClickListener {
                             showAddSubDialog(targetParentId)
@@ -948,10 +1279,13 @@ class MainActivity : Activity() {
                         addSubBtn.setOnClickListener(null)
                     }
 
-                    // Thumbtack pin button on parent rows with sub-todos to keep group permanently expanded
                     if (!row.isSub && !item.done && row.subTotal > 0) {
                         pinBtn.visibility = View.VISIBLE
                         pinBtn.setImageResource(if (row.pinExpanded) R.drawable.ic_pin_on else R.drawable.ic_pin_off)
+                        pinBtn.setColorFilter(
+                            if (row.pinExpanded) t.accentInk else t.textMuted,
+                            PorterDuff.Mode.SRC_IN
+                        )
                         pinBtn.setOnClickListener {
                             val nowPinned = store.togglePinnedExpanded(item.id)
                             if (!nowPinned && expandedParentId == item.id) {
@@ -978,7 +1312,6 @@ class MainActivity : Activity() {
                         triggerSync()
                     }
 
-                    // Swipe left/right -> unified context menu; long-press drag -> priority-constrained reorder / drag-to-tab
                     val dragInfo = TodoruUiHelper.DragRowInfo(
                         id = item.id,
                         parentId = item.parentId,

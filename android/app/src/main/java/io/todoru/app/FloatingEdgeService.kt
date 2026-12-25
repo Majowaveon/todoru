@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -42,6 +44,7 @@ class FloatingEdgeService : Service() {
 
     private lateinit var wm: WindowManager
     private lateinit var store: TodoruStore
+    private lateinit var theme: TodoruThemeTokens.ResolvedTheme
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var pillView: TextView? = null
@@ -63,6 +66,7 @@ class FloatingEdgeService : Service() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         store = TodoruStore(this)
+        theme = store.resolveTheme(applyOverlayOpacity = true)
         dockRight = store.isOverlayDockRight()
         startForegroundNotification()
         if (Settings.canDrawOverlays(this)) {
@@ -74,6 +78,9 @@ class FloatingEdgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_REFRESH_UI) {
+            theme = store.resolveTheme(applyOverlayOpacity = true)
+            pillView?.let { applyPillSideStyle(it) }
+            cardView?.let { applyCardTheme(it) }
             refreshOverlayRows()
         }
         return START_STICKY
@@ -115,36 +122,45 @@ class FloatingEdgeService : Service() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun dpF(v: Float): Float = v * resources.displayMetrics.density
     private fun screenW(): Int = resources.displayMetrics.widthPixels
     private fun screenH(): Int = resources.displayMetrics.heightPixels
 
     private fun applyPillSideStyle(v: TextView) {
+        val t = theme
+        v.background = EndfieldUi.EdgeTabDrawable(
+            dockRight = dockRight,
+            fillColor = t.bgSolid,
+            strokeColor = t.borderStrong,
+            accentColor = t.accent,
+            strokeWidthPx = dpF(1f),
+            chamferPx = dpF(6.5f),
+            accentBarPx = dpF(2.5f)
+        )
+        v.setTextColor(t.text)
         if (dockRight) {
-            v.setBackgroundResource(R.drawable.bg_edge_pill)
-            v.setPadding(dp(2), dp(4), 0, dp(4))
+            v.setPadding(dp(1), dp(4), dp(3), dp(4))
         } else {
-            v.setBackgroundResource(R.drawable.bg_edge_pill_left)
-            v.setPadding(0, dp(4), dp(2), dp(4))
+            v.setPadding(dp(3), dp(4), dp(1), dp(4))
         }
     }
 
     private fun showPill() {
         if (pillView != null) return
-        val pillW = dp(24)
-        val pillH = dp(88)
+        val pillW = dp(26)
+        val pillH = dp(94)
         val sw = screenW()
         val sh = screenH()
 
         val v = TextView(this).apply {
             text = "t\no\nd\no\nr\nu"
             textSize = 9.5f
-            setLineSpacing(0f, 0.85f)
-            setTextColor(Color.parseColor("#CCD8DEE9"))
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setLineSpacing(0f, 0.86f)
             gravity = Gravity.CENTER
         }
         applyPillSideStyle(v)
 
-        // Prevent Android 10+ edge back gesture from stealing taps/drags on the floating tab
         if (Build.VERSION.SDK_INT >= 29) {
             v.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
                 if (view.width > 0 && view.height > 0) {
@@ -230,35 +246,74 @@ class FloatingEdgeService : Service() {
         wm.addView(v, params)
     }
 
+    private fun applyCardTheme(card: View) {
+        val t = theme
+        card.background = EndfieldUi.FlatBoxDrawable(
+            fillColor = t.bg,
+            strokeColor = t.borderStrong,
+            strokeWidthPx = dpF(1f)
+        )
+        card.findViewById<EndfieldUi.DecorLayerView>(R.id.overlay_decor_layer)
+            .applyTheme(t, includeDots = true, includeCorners = false)
+        card.findViewById<EndfieldUi.DecorLayerView>(R.id.overlay_corners_layer)
+            .applyTheme(t, includeDots = false, includeCorners = true)
+        card.findViewById<View>(R.id.overlay_drag_rail).setBackgroundColor(t.borderStrong)
+        card.findViewById<ImageView>(R.id.btn_overlay_refresh).setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+        card.findViewById<ImageView>(R.id.btn_overlay_collapse).apply {
+            setImageResource(if (dockRight) R.drawable.ic_ef_collapse_right else R.drawable.ic_ef_collapse_left)
+            setColorFilter(t.text, PorterDuff.Mode.SRC_IN)
+        }
+        card.findViewById<ImageView>(R.id.btn_overlay_add_page).setColorFilter(t.textMuted, PorterDuff.Mode.SRC_IN)
+        card.findViewById<View>(R.id.overlay_tab_divider).setBackgroundColor(t.border)
+
+        card.findViewById<View>(R.id.overlay_quick_bar).setBackgroundColor(t.surface1)
+        card.findViewById<View>(R.id.overlay_quick_divider).setBackgroundColor(t.border)
+        card.findViewById<View>(R.id.overlay_quick_frame).background = EndfieldUi.ViewfinderFrameDrawable(
+            fillColor = t.inputBg,
+            borderColor = t.accentBorder,
+            borderWidthPx = dpF(1f),
+            cornerColor = t.accentBorder,
+            armPx = dpF(4.5f),
+            cornerThickPx = dpF(2f)
+        )
+        card.findViewById<TextView>(R.id.txt_overlay_prompt).setTextColor(t.accentInk)
+        card.findViewById<EditText>(R.id.overlay_input).setTextColor(t.text)
+        card.findViewById<ImageView>(R.id.btn_overlay_submit).apply {
+            background = EndfieldUi.FlatBoxDrawable(fillColor = t.accent)
+            setColorFilter(t.onAccent, PorterDuff.Mode.SRC_IN)
+        }
+        overlayTabController?.restyle()
+    }
+
     private fun expandCard() {
         if (expanded) return
         expanded = true
+        theme = store.resolveTheme(applyOverlayOpacity = true)
         pillView?.visibility = View.GONE
 
         val card = LayoutInflater.from(this).inflate(R.layout.overlay_edge_card, null)
         val listView = card.findViewById<ListView>(R.id.overlay_list)
         val listFrame = card.findViewById<FrameLayout>(R.id.overlay_list_frame)
         val tabsContainer = card.findViewById<LinearLayout>(R.id.overlay_tabs_container)
-        val addPageBtn = card.findViewById<TextView>(R.id.btn_overlay_add_page)
+        val addPageBtn = card.findViewById<ImageView>(R.id.btn_overlay_add_page)
         val popupLayer = card.findViewById<FrameLayout>(R.id.overlay_popup_layer)
         val input = card.findViewById<EditText>(R.id.overlay_input)
-        val submitBtn = card.findViewById<TextView>(R.id.btn_overlay_submit)
-        val collapseBtn = card.findViewById<TextView>(R.id.btn_overlay_collapse)
+        val submitBtn = card.findViewById<ImageView>(R.id.btn_overlay_submit)
+        val collapseBtn = card.findViewById<ImageView>(R.id.btn_overlay_collapse)
         val dragStrip = card.findViewById<View>(R.id.overlay_open_app)
 
         overlayPopupLayer = popupLayer
-        collapseBtn.text = if (dockRight) "›" else "‹"
         activePageId = store.activePageId()
 
         val adapter = OverlayAdapter()
         cardAdapter = adapter
         listView.adapter = adapter
 
-        addPageBtn.background = TodoruUiHelper.roundedBg("#12FFFFFF", dp(5).toFloat(), "#22FFFFFF", dp(1))
         addPageBtn.setOnClickListener {
             TodoruUiHelper.showTextInputOverlay(
                 ctx = this,
                 popupLayer = popupLayer,
+                theme = theme,
                 titleText = "新建分页",
                 hintText = "例如：工作",
                 confirmLabel = "创建"
@@ -277,6 +332,7 @@ class FloatingEdgeService : Service() {
         val tabCtrl = TodoruUiHelper.TabStripController(
             ctx = this,
             tabContainer = tabsContainer,
+            getTheme = { theme },
             onSelectPage = { pid ->
                 if (activePageId != pid) {
                     activePageId = pid
@@ -289,11 +345,13 @@ class FloatingEdgeService : Service() {
                 TodoruUiHelper.showTabMenuOverlay(
                     ctx = this,
                     popupLayer = popupLayer,
+                    theme = theme,
                     page = page,
                     onRename = {
                         TodoruUiHelper.showTextInputOverlay(
                             ctx = this,
                             popupLayer = popupLayer,
+                            theme = theme,
                             titleText = "重命名分页",
                             hintText = "输入新名称",
                             initialText = page.name,
@@ -309,6 +367,7 @@ class FloatingEdgeService : Service() {
                         TodoruUiHelper.showDeletePageConfirmOverlay(
                             ctx = this,
                             popupLayer = popupLayer,
+                            theme = theme,
                             page = page,
                             todoCount = cnt
                         ) { deleteTodos ->
@@ -336,6 +395,7 @@ class FloatingEdgeService : Service() {
             listView = listView,
             listFrame = listFrame,
             tabController = tabCtrl,
+            getTheme = { theme },
             getRows = { adapter.currentDragRows() },
             getActivePageId = { activePageId },
             onMoveToPage = { todoId, targetPageId ->
@@ -352,6 +412,7 @@ class FloatingEdgeService : Service() {
             }
         )
 
+        applyCardTheme(card)
         refreshOverlayRows()
 
         collapseBtn.setOnClickListener { collapseCard() }
@@ -359,7 +420,7 @@ class FloatingEdgeService : Service() {
 
         val curSh = screenH()
         val params = WindowManager.LayoutParams(
-            dp(280),
+            dp(284),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -372,7 +433,6 @@ class FloatingEdgeService : Service() {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
-        // Top strip: tap opens MainActivity, vertical drag repositions the expanded card & syncs pill Y
         var stripDownY = 0f
         var stripStartY = 0
         var stripDragged = false
@@ -425,7 +485,6 @@ class FloatingEdgeService : Service() {
             }
         }
 
-        submitBtn.background = TodoruUiHelper.roundedBg("#443FB950", dp(14).toFloat(), "#663FB950", dp(1))
         val commitOverlayTodo = {
             val text = input.text?.toString()?.trim().orEmpty()
             if (text.isNotEmpty()) {
@@ -595,6 +654,7 @@ class FloatingEdgeService : Service() {
         TodoruUiHelper.showUnifiedTodoMenu(
             ctx = this,
             popupLayer = popupLayer,
+            theme = theme,
             item = item,
             isSub = row.isSub,
             subTotal = row.subTotal,
@@ -621,6 +681,7 @@ class FloatingEdgeService : Service() {
                 TodoruUiHelper.showTextInputOverlay(
                     ctx = this,
                     popupLayer = popupLayer,
+                    theme = theme,
                     titleText = "添加子待办",
                     hintText = "输入子待办内容",
                     multiline = true,
@@ -649,6 +710,7 @@ class FloatingEdgeService : Service() {
                     TodoruUiHelper.showDeleteTodoConfirmOverlay(
                         ctx = this,
                         popupLayer = popupLayer,
+                        theme = theme,
                         titleText = item.title,
                         subCount = subCnt,
                         onConfirm = doDelete
@@ -683,6 +745,7 @@ class FloatingEdgeService : Service() {
         override fun getItemId(position: Int): Long = rows[position].item.id.hashCode().toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val t = theme
             val view = convertView ?: LayoutInflater.from(this@FloatingEdgeService)
                 .inflate(R.layout.widget_todo_item, parent, false)
             view.animate().cancel()
@@ -691,7 +754,11 @@ class FloatingEdgeService : Service() {
 
             val row = rows[position]
             val item = row.item
-            view.setPadding(if (row.isSub) dp(18) else dp(2), dp(2), dp(4), dp(2))
+            val guide = view.findViewById<View>(R.id.widget_item_guide)
+            val rowInner = view.findViewById<LinearLayout>(R.id.widget_item_row)
+            rowInner.setPadding(if (row.isSub) dp(18) else dp(2), dp(2), dp(4), dp(2))
+            guide.visibility = if (row.isSub) View.VISIBLE else View.GONE
+            guide.setBackgroundColor(t.guideLine)
 
             val prio = view.findViewById<View>(R.id.widget_item_prio)
             val check = view.findViewById<ImageView>(R.id.widget_item_check)
@@ -700,23 +767,29 @@ class FloatingEdgeService : Service() {
 
             prio.setBackgroundColor(
                 when (item.priority) {
-                    2 -> Color.parseColor("#FFF25F5C")
-                    1 -> Color.parseColor("#FFF5A623")
+                    2 -> TodoruThemeTokens.PRIO_URGENT
+                    1 -> TodoruThemeTokens.PRIO_HIGH
                     else -> Color.TRANSPARENT
                 }
             )
-            check.setImageResource(R.drawable.ic_checkbox_unchecked)
+            val allSubDone = !row.isSub && row.subTotal > 0 && row.subDone >= row.subTotal
+            check.clearColorFilter()
+            check.setImageDrawable(
+                EndfieldUi.ChamferCheckboxDrawable(
+                    checked = false,
+                    strokeColor = if (allSubDone) t.cyan else t.borderStrong,
+                    fillColor = Color.TRANSPARENT,
+                    checkColor = 0xFF141517.toInt(),
+                    strokeWidthPx = dpF(1.3f)
+                )
+            )
             title.text = item.title
-            title.setTextColor(Color.parseColor("#FFE6E8EC"))
+            title.setTextColor(t.text)
 
             if (!row.isSub && row.subTotal > 0) {
                 badge.visibility = View.VISIBLE
                 badge.text = "${row.subDone}/${row.subTotal}"
-                badge.setTextColor(
-                    Color.parseColor(
-                        if (row.subDone >= row.subTotal) "#CC3FB950" else "#889AA3B2"
-                    )
-                )
+                badge.setTextColor(if (allSubDone) t.cyan else t.textDim)
             } else {
                 badge.visibility = View.GONE
             }
@@ -734,7 +807,6 @@ class FloatingEdgeService : Service() {
             }
             check.setOnClickListener { commitArchive() }
 
-            // Swipe left/right -> unified context menu; long-press drag -> priority-constrained reorder / drag-to-tab
             val dragInfo = TodoruUiHelper.DragRowInfo(
                 id = item.id,
                 parentId = item.parentId,
@@ -757,6 +829,7 @@ class FloatingEdgeService : Service() {
                             TodoruUiHelper.showTextInputOverlay(
                                 ctx = this@FloatingEdgeService,
                                 popupLayer = layer,
+                                theme = theme,
                                 titleText = "编辑待办",
                                 hintText = "待办内容",
                                 initialText = item.title,

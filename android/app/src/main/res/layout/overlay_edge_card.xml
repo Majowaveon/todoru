@@ -1,168 +1,203 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="280dp"
+    android:id="@+id/overlay_card_root"
+    android:layout_width="284dp"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_widget_card">
 
-<LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:paddingLeft="10dp"
-    android:paddingTop="6dp"
-    android:paddingRight="10dp"
-    android:paddingBottom="8dp">
-
-    <!-- Zero-chrome top strip: refresh + collapse -->
-    <LinearLayout
+    <!-- Optional dot-matrix + 4-corner accent viewfinder -->
+    <view
+        class="io.todoru.app.EndfieldUi$DecorLayerView"
+        android:id="@+id/overlay_decor_layer"
         android:layout_width="match_parent"
-        android:layout_height="26dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <View
-            android:id="@+id/overlay_open_app"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/btn_overlay_refresh"
-            android:layout_width="28dp"
-            android:layout_height="26dp"
-            android:gravity="center"
-            android:text="⟳"
-            android:textColor="#88E6E8EC"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/btn_overlay_collapse"
-            android:layout_width="28dp"
-            android:layout_height="26dp"
-            android:gravity="center"
-            android:text="›"
-            android:textColor="#CCE6E8EC"
-            android:textSize="20sp" />
-    </LinearLayout>
-
-    <!-- Page tab strip (below top bar) -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="30dp"
-        android:layout_marginTop="2dp"
-        android:layout_marginBottom="3dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <HorizontalScrollView
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/overlay_tabs_container"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <TextView
-            android:id="@+id/btn_overlay_add_page"
-            android:layout_width="26dp"
-            android:layout_height="24dp"
-            android:layout_marginStart="4dp"
-            android:background="#12FFFFFF"
-            android:gravity="center"
-            android:text="+"
-            android:textColor="#CCA8B1C0"
-            android:textSize="15sp" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginBottom="3dp"
-        android:background="#14FFFFFF" />
-
-    <FrameLayout
-        android:id="@+id/overlay_list_frame"
-        android:layout_width="match_parent"
-        android:layout_height="220dp">
-
-        <ListView
-            android:id="@+id/overlay_list"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:divider="@android:color/transparent"
-            android:dividerHeight="2dp"
-            android:scrollbars="none" />
-    </FrameLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="4dp"
-        android:background="#18FFFFFF" />
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="36dp"
-        android:gravity="bottom"
-        android:orientation="horizontal"
-        android:paddingTop="2dp"
-        android:paddingBottom="2dp">
+        android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <!-- Minimal top drag / utility bar -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="32dp"
-            android:layout_marginEnd="8dp"
             android:gravity="center_vertical"
-            android:text="+"
-            android:textColor="#55E6E8EC"
-            android:textSize="17sp" />
+            android:orientation="horizontal"
+            android:paddingLeft="10dp"
+            android:paddingRight="4dp">
 
-        <EditText
-            android:id="@+id/overlay_input"
-            android:layout_width="0dp"
+            <LinearLayout
+                android:id="@+id/overlay_open_app"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:gravity="center_vertical">
+
+                <View
+                    android:id="@+id/overlay_drag_rail"
+                    android:layout_width="30dp"
+                    android:layout_height="2dp"
+                    android:background="#FF4E535D" />
+            </LinearLayout>
+
+            <ImageView
+                android:id="@+id/btn_overlay_refresh"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_refresh"
+                android:contentDescription="" />
+
+            <ImageView
+                android:id="@+id/btn_overlay_collapse"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_collapse_right"
+                android:contentDescription="" />
+        </LinearLayout>
+
+        <!-- Pure Swiss underline page tab strip -->
+        <LinearLayout
+            android:id="@+id/overlay_tab_bar"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="8dp"
+            android:paddingRight="6dp">
+
+            <HorizontalScrollView
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/overlay_tabs_container"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <ImageView
+                android:id="@+id/btn_overlay_add_page"
+                android:layout_width="28dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_ef_plus"
+                android:contentDescription="" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/overlay_tab_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp" />
+
+        <FrameLayout
+            android:id="@+id/overlay_list_frame"
+            android:layout_width="match_parent"
+            android:layout_height="224dp"
+            android:paddingLeft="4dp"
+            android:paddingTop="3dp"
+            android:paddingRight="4dp">
+
+            <ListView
+                android:id="@+id/overlay_list"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:divider="@android:color/transparent"
+                android:dividerHeight="1dp"
+                android:listSelector="@android:color/transparent"
+                android:scrollbars="none" />
+        </FrameLayout>
+
+        <!-- Bottom Quick-Add Bar -->
+        <LinearLayout
+            android:id="@+id/overlay_quick_bar"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="32dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:gravity="top|start"
-            android:imeOptions="actionDone"
-            android:inputType="textCapSentences|textMultiLine"
-            android:lineSpacingExtra="2dp"
-            android:maxLines="4"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
-            android:scrollbars="vertical"
-            android:textColor="#FFE6E8EC"
-            android:textCursorDrawable="@null"
-            android:textSize="14sp" />
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/btn_overlay_submit"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="5dp"
-            android:layout_marginBottom="2dp"
-            android:gravity="center"
-            android:text="↑"
-            android:textColor="#FFFFFFFF"
-            android:textSize="15sp"
-            android:visibility="gone" />
+            <View
+                android:id="@+id/overlay_quick_divider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp" />
+
+            <LinearLayout
+                android:id="@+id/overlay_quick_frame"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_margin="7dp"
+                android:gravity="top"
+                android:minHeight="36dp"
+                android:orientation="horizontal"
+                android:paddingLeft="8dp"
+                android:paddingTop="4dp"
+                android:paddingRight="5dp"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:id="@+id/txt_overlay_prompt"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginEnd="7dp"
+                    android:fontFamily="monospace"
+                    android:gravity="center_vertical"
+                    android:text=">_"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/overlay_input"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:gravity="top|start"
+                    android:imeOptions="actionDone"
+                    android:inputType="textCapSentences|textMultiLine"
+                    android:lineSpacingExtra="2dp"
+                    android:maxLines="4"
+                    android:minHeight="28dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:scrollbars="vertical"
+                    android:textCursorDrawable="@null"
+                    android:textSize="13.5sp" />
+
+                <ImageView
+                    android:id="@+id/btn_overlay_submit"
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="bottom"
+                    android:layout_marginStart="5dp"
+                    android:padding="5dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_ef_arrow_up"
+                    android:contentDescription=""
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 
-</LinearLayout>
+    <view
+        class="io.todoru.app.EndfieldUi$DecorLayerView"
+        android:id="@+id/overlay_corners_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
-<FrameLayout
-    android:id="@+id/overlay_popup_layer"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:visibility="gone" />
+    <FrameLayout
+        android:id="@+id/overlay_popup_layer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
 </FrameLayout>

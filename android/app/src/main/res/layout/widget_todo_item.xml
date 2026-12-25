@@ -1,74 +1,85 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_item_root"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:minHeight="38dp"
-    android:gravity="top"
-    android:orientation="horizontal"
-    android:paddingLeft="2dp"
-    android:paddingTop="2dp"
-    android:paddingRight="4dp"
-    android:paddingBottom="2dp">
+    android:layout_height="wrap_content">
 
+    <!-- 1dp vertical indent guide line for sub-todos (matching desktop) -->
     <View
-        android:id="@+id/widget_item_prio"
-        android:layout_width="4dp"
-        android:layout_height="20dp"
-        android:layout_marginTop="7dp"
-        android:background="#00000000" />
+        android:id="@+id/widget_item_guide"
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="12dp"
+        android:visibility="gone" />
 
-    <ImageView
-        android:id="@+id/widget_item_check"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
-        android:padding="9dp"
-        android:scaleType="fitCenter"
-        android:src="@drawable/ic_checkbox_unchecked"
-        android:contentDescription="" />
-
-    <TextView
-        android:id="@+id/widget_item_title"
-        android:layout_width="0dp"
+    <LinearLayout
+        android:id="@+id/widget_item_row"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:lineSpacingExtra="2dp"
-        android:paddingStart="2dp"
-        android:paddingTop="7dp"
-        android:paddingEnd="4dp"
-        android:paddingBottom="7dp"
-        android:textColor="#FFE6E8EC"
-        android:textSize="14sp" />
+        android:gravity="top"
+        android:minHeight="38dp"
+        android:orientation="horizontal"
+        android:paddingLeft="2dp"
+        android:paddingTop="2dp"
+        android:paddingRight="4dp"
+        android:paddingBottom="2dp">
 
-    <TextView
-        android:id="@+id/widget_item_badge"
-        android:layout_width="wrap_content"
-        android:layout_height="34dp"
-        android:gravity="center"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp"
-        android:textColor="#889AA3B2"
-        android:textSize="11sp"
-        android:visibility="gone" />
+        <View
+            android:id="@+id/widget_item_prio"
+            android:layout_width="3dp"
+            android:layout_height="18dp"
+            android:layout_marginTop="8dp"
+            android:background="#00000000" />
 
-    <ImageView
-        android:id="@+id/widget_item_pin"
-        android:layout_width="28dp"
-        android:layout_height="34dp"
-        android:padding="7dp"
-        android:scaleType="fitCenter"
-        android:src="@drawable/ic_pin_off"
-        android:contentDescription=""
-        android:visibility="gone" />
+        <ImageView
+            android:id="@+id/widget_item_check"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:contentDescription="" />
 
-    <TextView
-        android:id="@+id/widget_item_add_sub"
-        android:layout_width="28dp"
-        android:layout_height="34dp"
-        android:gravity="center"
-        android:text="+"
-        android:textColor="#66E6E8EC"
-        android:textSize="16sp"
-        android:visibility="gone" />
+        <TextView
+            android:id="@+id/widget_item_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="2dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="7dp"
+            android:textSize="14sp" />
 
-</LinearLayout>
+        <TextView
+            android:id="@+id/widget_item_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/widget_item_pin"
+            android:layout_width="28dp"
+            android:layout_height="34dp"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_pin_off"
+            android:contentDescription=""
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/widget_item_add_sub"
+            android:layout_width="28dp"
+            android:layout_height="34dp"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_ef_plus"
+            android:contentDescription=""
+            android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>

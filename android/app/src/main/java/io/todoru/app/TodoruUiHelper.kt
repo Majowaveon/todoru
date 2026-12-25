@@ -3,7 +3,6 @@ package io.todoru.app
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -23,24 +22,13 @@ import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * Shared dark translucent UI helpers used by BOTH [MainActivity] and [FloatingEdgeService]
- * (in-container FrameLayout overlays avoid Android 12+ / OriginOS overlay AlertDialog restrictions
- * while matching the PC Slint Zero-Chrome aesthetic).
+ * Shared Endfield industrial UI helpers used by BOTH [MainActivity] and [FloatingEdgeService]:
+ * Swiss underline tab strip, priority-constrained drag controller, and 45° chamfered overlays.
  */
 object TodoruUiHelper {
 
-    fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
-
-    fun roundedBg(fillHex: String, radiusPx: Float, strokeHex: String? = null, strokeWidthPx: Int = 0): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusPx
-            setColor(Color.parseColor(fillHex))
-            if (strokeHex != null && strokeWidthPx > 0) {
-                setStroke(strokeWidthPx, Color.parseColor(strokeHex))
-            }
-        }
-    }
+    fun dp(ctx: Context, v: Int): Int = EndfieldUi.dpInt(ctx, v)
+    fun dpF(ctx: Context, v: Float): Float = EndfieldUi.dp(ctx, v)
 
     data class DragRowInfo(
         val id: String,
@@ -53,6 +41,7 @@ object TodoruUiHelper {
     class TabStripController(
         private val ctx: Context,
         private val tabContainer: LinearLayout,
+        private val getTheme: () -> TodoruThemeTokens.ResolvedTheme,
         private val onSelectPage: (pageId: String) -> Unit,
         private val onOpenTabMenu: (page: PageItem) -> Unit,
         private val onReorderPage: (pageId: String, targetIdx: Int) -> Unit
@@ -73,24 +62,24 @@ object TodoruUiHelper {
             tabContainer.removeAllViews()
             entries.clear()
 
-            val allTabs = listOf<Pair<String, String>>("" to "默认") + pages.map { it.id to it.name }
+            val allTabs = listOf("" to "默认") + pages.map { it.id to it.name }
             for ((idx, pair) in allTabs.withIndex()) {
                 val (pid, name) = pair
                 val isDefault = pid.isEmpty()
                 val tv = TextView(ctx).apply {
                     text = name
-                    textSize = 12f
+                    textSize = 12.5f
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    maxWidth = dp(ctx, 120)
+                    maxWidth = dp(ctx, 128)
                     gravity = Gravity.CENTER
-                    setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4))
+                    setPadding(dp(ctx, 11), dp(ctx, 2), dp(ctx, 11), dp(ctx, 4))
                 }
                 val lp = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(ctx, 26)
+                    ViewGroup.LayoutParams.MATCH_PARENT
                 ).apply {
-                    if (idx > 0) marginStart = dp(ctx, 4)
+                    if (idx > 0) marginStart = dp(ctx, 2)
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val entry = ChipEntry(pid, isDefault, tv)
@@ -105,6 +94,10 @@ object TodoruUiHelper {
                 }
                 tabContainer.addView(tv, lp)
             }
+        }
+
+        fun restyle() {
+            entries.forEach { styleChip(it) }
         }
 
         private fun attachCustomTabTouch(view: TextView, page: PageItem) {
@@ -122,7 +115,7 @@ object TodoruUiHelper {
                     longPressed = true
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     view.parent?.requestDisallowInterceptTouchEvent(true)
-                    view.alpha = 0.5f
+                    view.alpha = 0.48f
                 }
             }
 
@@ -206,10 +199,6 @@ object TodoruUiHelper {
             }
         }
 
-        /**
-         * Hit-tests `(rawX, rawY)` against all tab chips during a top-level todo drag.
-         * Returns `""` for 默认, custom `pageId` for a custom tab, or `null` if not hovering a different tab.
-         */
         fun updateDropHighlight(rawX: Float, rawY: Float, currentPageId: String): String? {
             val loc = IntArray(2)
             var found: String? = null
@@ -241,25 +230,26 @@ object TodoruUiHelper {
         }
 
         private fun styleChip(entry: ChipEntry) {
+            val t = getTheme()
             val isDrop = dropHighlightId != null && dropHighlightId == entry.id
             val isActive = currentActiveId == entry.id
-            val r = dp(ctx, 6).toFloat()
+            val lineH = dpF(ctx, 2f)
             when {
                 isDrop -> {
-                    entry.view.background = roundedBg("#443FB950", r, "#CC3FB950", dp(ctx, 1))
-                    entry.view.setTextColor(Color.WHITE)
+                    entry.view.background = EndfieldUi.TabUnderlineDrawable(t.accentSoft, t.accentBorder, lineH)
+                    entry.view.setTextColor(t.accentInk)
                     entry.view.setTypeface(null, Typeface.BOLD)
                 }
 
                 isActive -> {
-                    entry.view.background = roundedBg("#22FFFFFF", r, "#30FFFFFF", dp(ctx, 1))
-                    entry.view.setTextColor(Color.WHITE)
+                    entry.view.background = EndfieldUi.TabUnderlineDrawable(Color.TRANSPARENT, t.accentBorder, lineH)
+                    entry.view.setTextColor(t.text)
                     entry.view.setTypeface(null, Typeface.BOLD)
                 }
 
                 else -> {
-                    entry.view.background = roundedBg("#00000000", r)
-                    entry.view.setTextColor(Color.parseColor("#FF8A93A2"))
+                    entry.view.background = null
+                    entry.view.setTextColor(t.textMuted)
                     entry.view.setTypeface(null, Typeface.NORMAL)
                 }
             }
@@ -274,6 +264,7 @@ object TodoruUiHelper {
         private val listView: ListView,
         private val listFrame: FrameLayout,
         private val tabController: TabStripController,
+        private val getTheme: () -> TodoruThemeTokens.ResolvedTheme,
         private val getRows: () -> List<DragRowInfo?>,
         private val getActivePageId: () -> String,
         private val onMoveToPage: (todoId: String, targetPageId: String) -> Unit,
@@ -288,14 +279,16 @@ object TodoruUiHelper {
             draggedItem = item
             targetTabId = null
             targetSlotIdx = null
-            ensureInsertLine().visibility = View.GONE
+            ensureInsertLine().apply {
+                setBackgroundColor(getTheme().accent)
+                visibility = View.GONE
+            }
         }
 
         fun move(rawX: Float, rawY: Float) {
             val item = draggedItem ?: return
             val activePid = getActivePageId()
 
-            // 1. Top-level todos can drop onto another tab
             if (!item.isSub) {
                 val tabHit = tabController.updateDropHighlight(rawX, rawY, activePid)
                 if (tabHit != null) {
@@ -308,7 +301,6 @@ object TodoruUiHelper {
             tabController.clearDropHighlight()
             targetTabId = null
 
-            // 2. Compute priority-constrained insertion slots among currently laid-out ListView rows
             val rows = getRows()
             val frameLoc = IntArray(2)
             listFrame.getLocationOnScreen(frameLoc)
@@ -321,7 +313,6 @@ object TodoruUiHelper {
                 return
             }
 
-            // Build screen Y spans for visible active rows
             data class VisRow(val info: DragRowInfo, val topScreen: Float, val bottomScreen: Float)
             val vis = mutableListOf<VisRow>()
             val loc = IntArray(2)
@@ -334,7 +325,6 @@ object TodoruUiHelper {
                 vis.add(VisRow(info, loc[1].toFloat(), (loc[1] + child.height).toFloat()))
             }
 
-            // Full ordered list of OTHER same-bucket items (to map visible position -> global bucket index)
             val allBucketOtherIds = if (!item.isSub) {
                 rows.filterNotNull()
                     .filter { !it.done && !it.isSub && it.priority == item.priority && it.id != item.id }
@@ -351,7 +341,6 @@ object TodoruUiHelper {
             }
             val bucketIndexById = allBucketOtherIds.withIndex().associate { (i, id) -> id to i }
 
-            // Collect (bucketSlotIdx, screenY) candidates strictly within same priority tier
             val candidates = mutableListOf<Pair<Int, Float>>()
             if (!item.isSub) {
                 var i = 0
@@ -396,6 +385,7 @@ object TodoruUiHelper {
             targetSlotIdx = best.first
             val lineY = (best.second - frameTopScreen).coerceIn(0f, (listFrame.height - dp(ctx, 2)).toFloat())
             val line = ensureInsertLine()
+            line.setBackgroundColor(getTheme().accent)
             line.translationY = lineY
             line.visibility = View.VISIBLE
         }
@@ -421,15 +411,15 @@ object TodoruUiHelper {
         private fun ensureInsertLine(): View {
             insertLine?.let { return it }
             val v = View(ctx).apply {
-                setBackgroundColor(Color.parseColor("#FF3FB950"))
+                setBackgroundColor(getTheme().accent)
                 visibility = View.GONE
             }
             val lp = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(ctx, 2)
             ).apply {
-                marginStart = dp(ctx, 6)
-                marginEnd = dp(ctx, 6)
+                marginStart = dp(ctx, 4)
+                marginEnd = dp(ctx, 4)
             }
             listFrame.addView(v, lp)
             insertLine = v
@@ -442,11 +432,26 @@ object TodoruUiHelper {
         popupLayer.visibility = View.GONE
     }
 
+    private fun makeChamferCard(ctx: Context, theme: TodoruThemeTokens.ResolvedTheme, padDp: Int = 8): LinearLayout {
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EndfieldUi.ChamferBoxDrawable(
+                fillColor = theme.menuBg,
+                strokeColor = theme.borderStrong,
+                strokeWidthPx = dpF(ctx, 1f),
+                chamferPx = dpF(ctx, TodoruThemeTokens.CHAMFER_MD_DP)
+            )
+            val pad = dp(ctx, padDp)
+            setPadding(pad, pad, pad, pad)
+            isClickable = true
+        }
+    }
+
     /**
-     * Unified Todo Context Menu (matching PC right-click menu):
-     * 1. Priority (Urgent / High / Normal pills)
+     * Unified Endfield Todo Context Menu (exact match to PC right-click menu):
+     * 1. Priority (Urgent / High / Normal crisp rectangular cells)
      * 2. Archive / Restore
-     * 3. Pin Expand (only for active parents with sub-todos)
+     * 3. Pin Expand (active parents with sub-todos)
      * 4. Add sub-todo (active items)
      * 5. Move to Page (active top-level items when custom pages exist)
      * 6. Delete
@@ -454,6 +459,7 @@ object TodoruUiHelper {
     fun showUnifiedTodoMenu(
         ctx: Context,
         popupLayer: FrameLayout,
+        theme: TodoruThemeTokens.ResolvedTheme,
         item: TodoItem,
         isSub: Boolean,
         subTotal: Int,
@@ -470,45 +476,47 @@ object TodoruUiHelper {
         popupLayer.visibility = View.VISIBLE
 
         val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#77000000"))
+            setBackgroundColor(TodoruThemeTokens.SCRIM)
             setOnClickListener { dismissPopup(popupLayer) }
         }
 
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#F81C2028", dp(ctx, 10).toFloat(), "#30FFFFFF", dp(ctx, 1))
-            val pad = dp(ctx, 8)
-            setPadding(pad, pad, pad, pad)
-            isClickable = true
-        }
+        val card = makeChamferCard(ctx, theme, padDp = 8)
 
-        // 1. Priority 3-pill row
+        // 1. Priority 3-cell row (matches desktop solid active / wireframe idle)
         val prioRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val prioSpecs = listOf(
-            Triple(2, "紧急", "#FFF25F5C" to "#38F25F5C"),
-            Triple(1, "重要", "#FFF5A623" to "#38F5A623"),
-            Triple(0, "普通", "#FFD2D7E0" to "#26FFFFFF")
+        val darkInk = 0xFF141517.toInt()
+        data class PrioSpec(
+            val value: Int,
+            val label: String,
+            val activeBg: Int,
+            val activeFg: Int,
+            val activeBorder: Int,
+            val idleFg: Int
         )
-        prioSpecs.forEachIndexed { idx, (pVal, label, colors) ->
-            val selected = item.priority == pVal
+        val prioSpecs = listOf(
+            PrioSpec(2, "紧急", TodoruThemeTokens.PRIO_URGENT, darkInk, TodoruThemeTokens.PRIO_URGENT, TodoruThemeTokens.PRIO_URGENT),
+            PrioSpec(1, "重要", TodoruThemeTokens.PRIO_HIGH, darkInk, TodoruThemeTokens.PRIO_HIGH, TodoruThemeTokens.PRIO_HIGH),
+            PrioSpec(0, "普通", theme.accent, theme.onAccent, theme.accentBorder, theme.textMuted)
+        )
+        prioSpecs.forEachIndexed { idx, spec ->
+            val selected = item.priority == spec.value
             val btn = TextView(ctx).apply {
-                text = label
+                text = spec.label
                 textSize = 12f
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor(colors.first))
-                if (selected) setTypeface(null, Typeface.BOLD)
-                background = roundedBg(
-                    if (selected) colors.second else "#10FFFFFF",
-                    dp(ctx, 6).toFloat(),
-                    if (selected) colors.first else null,
-                    if (selected) dp(ctx, 1) else 0
+                setTextColor(if (selected) spec.activeFg else spec.idleFg)
+                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                background = EndfieldUi.FlatBoxDrawable(
+                    fillColor = if (selected) spec.activeBg else Color.TRANSPARENT,
+                    strokeColor = if (selected) spec.activeBorder else theme.border,
+                    strokeWidthPx = dpF(ctx, 1f)
                 )
                 setOnClickListener {
                     dismissPopup(popupLayer)
-                    onSetPriority(pVal)
+                    onSetPriority(spec.value)
                 }
             }
             val lp = LinearLayout.LayoutParams(0, dp(ctx, 32), 1f).apply {
@@ -517,31 +525,31 @@ object TodoruUiHelper {
             prioRow.addView(btn, lp)
         }
         card.addView(prioRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        card.addView(makeDivider(ctx))
+        card.addView(makeDivider(ctx, theme))
 
         // 2. Archive / Restore
-        card.addView(makeMenuRow(ctx, if (item.done) "恢复为待办" else "归档", "#FFE6E8EC") {
+        card.addView(makeMenuRow(ctx, if (item.done) "恢复为待办" else "归档", theme.text) {
             dismissPopup(popupLayer)
             onToggleArchive()
         })
 
-        // 3. Pin Expand (only for active parents with sub-todos)
+        // 3. Pin Expand
         if (!isSub && !item.done && subTotal > 0) {
-            card.addView(makeMenuRow(ctx, if (pinExpanded) "取消固定展开" else "固定展开", "#FFE6E8EC") {
+            card.addView(makeMenuRow(ctx, if (pinExpanded) "取消固定展开" else "固定展开", theme.text) {
                 dismissPopup(popupLayer)
                 onTogglePinExpand()
             })
         }
 
-        // 4. Add sub-todo (active rows only)
+        // 4. Add sub-todo
         if (!item.done) {
-            card.addView(makeMenuRow(ctx, "增加子待办", "#FFE6E8EC") {
+            card.addView(makeMenuRow(ctx, "增加子待办", theme.text) {
                 dismissPopup(popupLayer)
                 onAddSub()
             })
         }
 
-        // 5. Move to Page (active top-level rows when custom pages exist)
+        // 5. Move to Page
         val curPid = item.pageId.orEmpty()
         val moveTargets = mutableListOf<Pair<String, String>>()
         if (!isSub && !item.done && pages.isNotEmpty()) {
@@ -556,14 +564,14 @@ object TodoruUiHelper {
                 visibility = View.GONE
                 setPadding(dp(ctx, 10), 0, 0, dp(ctx, 2))
             }
-            val moveHeader = makeMenuRow(ctx, "移动到分页 ▸", "#FFE6E8EC") {}
+            val moveHeader = makeMenuRow(ctx, "移动到分页 ▸", theme.text) {}
             moveHeader.setOnClickListener {
                 val show = subContainer.visibility != View.VISIBLE
                 subContainer.visibility = if (show) View.VISIBLE else View.GONE
                 moveHeader.text = if (show) "移动到分页 ▾" else "移动到分页 ▸"
             }
             for ((tid, tname) in moveTargets) {
-                val row = makeMenuRow(ctx, tname, "#FFB8C0CC", heightDp = 32) {
+                val row = makeMenuRow(ctx, tname, theme.textMuted, heightDp = 32) {
                     dismissPopup(popupLayer)
                     onMoveToPage(tid)
                 }
@@ -573,23 +581,19 @@ object TodoruUiHelper {
             card.addView(subContainer)
         }
 
-        card.addView(makeDivider(ctx))
+        card.addView(makeDivider(ctx, theme))
 
         // 6. Delete
-        card.addView(makeMenuRow(ctx, "删除", "#FFF25F5C") {
+        card.addView(makeMenuRow(ctx, "删除", TodoruThemeTokens.PRIO_URGENT) {
             dismissPopup(popupLayer)
             onDelete()
         })
 
-        val scrollWrap = ScrollView(ctx).apply {
-            addView(card)
-        }
-        val cardLp = FrameLayout.LayoutParams(
-            dp(ctx, 224),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
+        val scrollWrap = ScrollView(ctx).apply { addView(card) }
+        backdrop.addView(
+            scrollWrap,
+            FrameLayout.LayoutParams(dp(ctx, 224), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
-        backdrop.addView(scrollWrap, cardLp)
         popupLayer.addView(
             backdrop,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -599,6 +603,7 @@ object TodoruUiHelper {
     fun showTabMenuOverlay(
         ctx: Context,
         popupLayer: FrameLayout,
+        theme: TodoruThemeTokens.ResolvedTheme,
         page: PageItem,
         onRename: () -> Unit,
         onDelete: () -> Unit
@@ -607,29 +612,23 @@ object TodoruUiHelper {
         popupLayer.visibility = View.VISIBLE
 
         val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#77000000"))
+            setBackgroundColor(TodoruThemeTokens.SCRIM)
             setOnClickListener { dismissPopup(popupLayer) }
         }
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#F81C2028", dp(ctx, 10).toFloat(), "#30FFFFFF", dp(ctx, 1))
-            val pad = dp(ctx, 8)
-            setPadding(pad, pad, pad, pad)
-            isClickable = true
-        }
+        val card = makeChamferCard(ctx, theme, padDp = 8)
         val header = TextView(ctx).apply {
             text = "分页「${page.name}」"
             textSize = 12f
-            setTextColor(Color.parseColor("#FF9AA3B2"))
+            setTextColor(theme.textMuted)
             setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 6))
         }
         card.addView(header)
-        card.addView(makeDivider(ctx))
-        card.addView(makeMenuRow(ctx, "重命名", "#FFE6E8EC") {
+        card.addView(makeDivider(ctx, theme))
+        card.addView(makeMenuRow(ctx, "重命名", theme.text) {
             dismissPopup(popupLayer)
             onRename()
         })
-        card.addView(makeMenuRow(ctx, "删除分页", "#FFF25F5C") {
+        card.addView(makeMenuRow(ctx, "删除分页", TodoruThemeTokens.PRIO_URGENT) {
             dismissPopup(popupLayer)
             onDelete()
         })
@@ -647,6 +646,7 @@ object TodoruUiHelper {
     fun showDeletePageConfirmOverlay(
         ctx: Context,
         popupLayer: FrameLayout,
+        theme: TodoruThemeTokens.ResolvedTheme,
         page: PageItem,
         todoCount: Int,
         onConfirm: (deleteTodos: Boolean) -> Unit
@@ -655,21 +655,15 @@ object TodoruUiHelper {
         popupLayer.visibility = View.VISIBLE
 
         val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#88000000"))
+            setBackgroundColor(TodoruThemeTokens.SCRIM)
             setOnClickListener { dismissPopup(popupLayer) }
         }
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#FA1C2028", dp(ctx, 10).toFloat(), "#33FFFFFF", dp(ctx, 1))
-            val pad = dp(ctx, 12)
-            setPadding(pad, pad, pad, pad)
-            isClickable = true
-        }
+        val card = makeChamferCard(ctx, theme, padDp = 12)
         val title = TextView(ctx).apply {
             text = "删除分页「${page.name}」"
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(theme.text)
         }
         card.addView(title)
 
@@ -677,31 +671,48 @@ object TodoruUiHelper {
             val sub = TextView(ctx).apply {
                 text = "该分页包含 $todoCount 条待办，请选择处理方式："
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#FF9AA3B2"))
+                setTextColor(theme.textMuted)
                 setPadding(0, dp(ctx, 6), 0, dp(ctx, 10))
             }
             card.addView(sub)
 
-            card.addView(makeActionButton(ctx, "确认并移回默认", "#443FB950", "#FFFFFFFF", "#663FB950") {
+            card.addView(makeChamferButton(ctx, "确认并移回默认", theme.accent, theme.onAccent, theme.accentBorder, bold = true) {
                 dismissPopup(popupLayer)
                 onConfirm(false)
             })
-            card.addView(makeActionButton(ctx, "确认并删除待办", "#44F25F5C", "#FFFFFFFF", "#66F25F5C", topMarginDp = 6) {
-                dismissPopup(popupLayer)
-                onConfirm(true)
-            })
-            card.addView(makeActionButton(ctx, "取消", "#14FFFFFF", "#FFB8C0CC", null, topMarginDp = 6) {
-                dismissPopup(popupLayer)
-            })
+            card.addView(
+                makeChamferButton(
+                    ctx,
+                    "确认并删除待办",
+                    TodoruThemeTokens.PRIO_URGENT_HOVER,
+                    TodoruThemeTokens.PRIO_URGENT,
+                    TodoruThemeTokens.PRIO_URGENT_BORDER,
+                    topMarginDp = 6
+                ) {
+                    dismissPopup(popupLayer)
+                    onConfirm(true)
+                }
+            )
+            card.addView(
+                makeChamferButton(ctx, "取消", theme.surface1, theme.textMuted, theme.borderStrong, topMarginDp = 6) {
+                    dismissPopup(popupLayer)
+                }
+            )
         } else {
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(ctx, 12), 0, 0)
             }
-            val cancelBtn = makeActionButton(ctx, "取消", "#18FFFFFF", "#FFD2D7E0", null) {
+            val cancelBtn = makeChamferButton(ctx, "取消", theme.surface1, theme.text, theme.borderStrong) {
                 dismissPopup(popupLayer)
             }
-            val okBtn = makeActionButton(ctx, "确认删除", "#44F25F5C", "#FFFFFFFF", "#66F25F5C") {
+            val okBtn = makeChamferButton(
+                ctx,
+                "确认删除",
+                TodoruThemeTokens.PRIO_URGENT_HOVER,
+                TodoruThemeTokens.PRIO_URGENT,
+                TodoruThemeTokens.PRIO_URGENT_BORDER
+            ) {
                 dismissPopup(popupLayer)
                 onConfirm(false)
             }
@@ -712,7 +723,7 @@ object TodoruUiHelper {
 
         backdrop.addView(
             card,
-            FrameLayout.LayoutParams(dp(ctx, 240), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(ctx, 244), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         popupLayer.addView(
             backdrop,
@@ -723,6 +734,7 @@ object TodoruUiHelper {
     fun showDeleteTodoConfirmOverlay(
         ctx: Context,
         popupLayer: FrameLayout,
+        theme: TodoruThemeTokens.ResolvedTheme,
         titleText: String,
         subCount: Int,
         onConfirm: () -> Unit
@@ -731,36 +743,36 @@ object TodoruUiHelper {
         popupLayer.visibility = View.VISIBLE
 
         val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#88000000"))
+            setBackgroundColor(TodoruThemeTokens.SCRIM)
             setOnClickListener { dismissPopup(popupLayer) }
         }
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#FA1C2028", dp(ctx, 10).toFloat(), "#33FFFFFF", dp(ctx, 1))
-            val pad = dp(ctx, 12)
-            setPadding(pad, pad, pad, pad)
-            isClickable = true
-        }
+        val card = makeChamferCard(ctx, theme, padDp = 12)
         val shortTitle = titleText.substringBefore('\n').take(24)
         val title = TextView(ctx).apply {
             text = "删除「$shortTitle」？"
             textSize = 13.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(theme.text)
         }
         val sub = TextView(ctx).apply {
             text = "将连同旗下 $subCount 条子待办一起移入底部已删除历史（可随时恢复）。"
             textSize = 11.5f
-            setTextColor(Color.parseColor("#FF9AA3B2"))
+            setTextColor(theme.textMuted)
             setPadding(0, dp(ctx, 6), 0, dp(ctx, 10))
         }
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val cancelBtn = makeActionButton(ctx, "取消", "#18FFFFFF", "#FFD2D7E0", null) {
+        val cancelBtn = makeChamferButton(ctx, "取消", theme.surface1, theme.text, theme.borderStrong) {
             dismissPopup(popupLayer)
         }
-        val okBtn = makeActionButton(ctx, "确认删除", "#44F25F5C", "#FFFFFFFF", "#66F25F5C") {
+        val okBtn = makeChamferButton(
+            ctx,
+            "确认删除",
+            TodoruThemeTokens.PRIO_URGENT_HOVER,
+            TodoruThemeTokens.PRIO_URGENT,
+            TodoruThemeTokens.PRIO_URGENT_BORDER
+        ) {
             dismissPopup(popupLayer)
             onConfirm()
         }
@@ -773,7 +785,7 @@ object TodoruUiHelper {
 
         backdrop.addView(
             card,
-            FrameLayout.LayoutParams(dp(ctx, 240), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(ctx, 244), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         popupLayer.addView(
             backdrop,
@@ -784,6 +796,7 @@ object TodoruUiHelper {
     fun showTextInputOverlay(
         ctx: Context,
         popupLayer: FrameLayout,
+        theme: TodoruThemeTokens.ResolvedTheme,
         titleText: String,
         hintText: String,
         initialText: String = "",
@@ -795,29 +808,27 @@ object TodoruUiHelper {
         popupLayer.visibility = View.VISIBLE
 
         val backdrop = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.parseColor("#88000000"))
+            setBackgroundColor(TodoruThemeTokens.SCRIM)
             setOnClickListener { dismissPopup(popupLayer) }
         }
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#FA1C2028", dp(ctx, 10).toFloat(), "#33FFFFFF", dp(ctx, 1))
-            val pad = dp(ctx, 12)
-            setPadding(pad, pad, pad, pad)
-            isClickable = true
-        }
+        val card = makeChamferCard(ctx, theme, padDp = 12)
         val title = TextView(ctx).apply {
             text = titleText
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+            setTextColor(theme.text)
         }
         val edit = EditText(ctx).apply {
             hint = hintText
             setText(initialText)
             setSelection(initialText.length)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#55E6E8EC"))
-            background = roundedBg("#18FFFFFF", dp(ctx, 6).toFloat(), "#28FFFFFF", dp(ctx, 1))
+            setTextColor(theme.text)
+            setHintTextColor(theme.textDim)
+            background = EndfieldUi.FlatBoxDrawable(
+                fillColor = theme.inputBg,
+                strokeColor = theme.accentBorder,
+                strokeWidthPx = dpF(ctx, 1f)
+            )
             textSize = 13.5f
             val p = dp(ctx, 9)
             setPadding(p, p, p, p)
@@ -853,10 +864,10 @@ object TodoruUiHelper {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(ctx, 10), 0, 0)
         }
-        val cancelBtn = makeActionButton(ctx, "取消", "#18FFFFFF", "#FFD2D7E0", null) {
+        val cancelBtn = makeChamferButton(ctx, "取消", theme.surface1, theme.text, theme.borderStrong) {
             dismissPopup(popupLayer)
         }
-        val okBtn = makeActionButton(ctx, confirmLabel, "#443FB950", "#FFFFFFFF", "#663FB950") {
+        val okBtn = makeChamferButton(ctx, confirmLabel, theme.accent, theme.onAccent, theme.accentBorder, bold = true) {
             doCommit()
         }
         btnRow.addView(cancelBtn, LinearLayout.LayoutParams(0, dp(ctx, 34), 1f))
@@ -873,7 +884,7 @@ object TodoruUiHelper {
 
         backdrop.addView(
             card,
-            FrameLayout.LayoutParams(dp(ctx, 248), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(ctx, 256), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         popupLayer.addView(
             backdrop,
@@ -886,8 +897,8 @@ object TodoruUiHelper {
         }
     }
 
-    private fun makeDivider(ctx: Context): View = View(ctx).apply {
-        setBackgroundColor(Color.parseColor("#1AFFFFFF"))
+    private fun makeDivider(ctx: Context, theme: TodoruThemeTokens.ResolvedTheme): View = View(ctx).apply {
+        setBackgroundColor(theme.border)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1)).apply {
             topMargin = dp(ctx, 5)
             bottomMargin = dp(ctx, 5)
@@ -897,33 +908,40 @@ object TodoruUiHelper {
     private fun makeMenuRow(
         ctx: Context,
         label: String,
-        colorHex: String,
+        textColor: Int,
         heightDp: Int = 36,
         onClick: () -> Unit
     ): TextView = TextView(ctx).apply {
         text = label
         textSize = 13f
-        setTextColor(Color.parseColor(colorHex))
+        setTextColor(textColor)
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, heightDp))
         setOnClickListener { onClick() }
     }
 
-    private fun makeActionButton(
+    private fun makeChamferButton(
         ctx: Context,
         label: String,
-        fillHex: String,
-        textHex: String,
-        strokeHex: String?,
+        fillColor: Int,
+        textColor: Int,
+        strokeColor: Int,
+        bold: Boolean = false,
         topMarginDp: Int = 0,
         onClick: () -> Unit
     ): TextView = TextView(ctx).apply {
         text = label
         textSize = 12f
-        setTextColor(Color.parseColor(textHex))
+        setTextColor(textColor)
+        setTypeface(null, if (bold) Typeface.BOLD else Typeface.NORMAL)
         gravity = Gravity.CENTER
-        background = roundedBg(fillHex, dp(ctx, 6).toFloat(), strokeHex, if (strokeHex != null) dp(ctx, 1) else 0)
+        background = EndfieldUi.ChamferBoxDrawable(
+            fillColor = fillColor,
+            strokeColor = strokeColor,
+            strokeWidthPx = dpF(ctx, 1f),
+            chamferPx = dpF(ctx, TodoruThemeTokens.CHAMFER_SM_DP)
+        )
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 34)).apply {
             if (topMarginDp > 0) topMargin = dp(ctx, topMarginDp)
         }
